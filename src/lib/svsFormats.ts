@@ -762,7 +762,7 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
   };
 
   if (readStr(4) !== 'MThd') {
-    throw new Error('File MIDI không hợp lệ (thiếu MThd header).');
+    throw new Error('Invalid MIDI file (missing MThd header).');
   }
   const headerLen = view.getUint32(pos, false);
   pos += 4;
@@ -920,6 +920,6 @@ export async function importProjectFile(file: File): Promise<ImportedProject> {
   }
 
   throw new Error(
-    `Chưa nhận diện được định dạng "${file.name}". Hỗ trợ: .ust, .ustx, .svp, .vsqx, .vpr, .musicxml, .mid, .esing.json.`
+    `Unsupported format "${file.name}". Supported: .ust, .ustx, .svp, .vsqx, .vpr, .musicxml, .mid, .esing.json.`
   );
 }

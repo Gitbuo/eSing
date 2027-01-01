@@ -366,20 +366,20 @@ function tokenizeText(text: string): Array<{ raw: string; isPunct: boolean }> {
 }
 
 const LANG_LABELS: Record<string, string> = {
-  vi: 'Tiếng Việt · Miền Bắc',
-  'vi-south': 'Tiếng Việt · Miền Nam',
-  en: 'Tiếng Anh · IPA',
-  ja: 'Tiếng Nhật · Kana/Romaji → IPA',
-  ko: 'Tiếng Hàn · Hangul → IPA',
-  zh: 'Tiếng Trung · Pinyin → IPA',
-  fr: 'Tiếng Pháp · IPA',
-  es: 'Tiếng Tây Ban Nha · IPA',
-  de: 'Tiếng Đức · IPA',
-  it: 'Tiếng Ý · IPA',
-  pt: 'Tiếng Bồ Đào Nha · IPA',
-  ru: 'Tiếng Nga · Cyrillic → IPA',
-  th: 'Tiếng Thái · Romanized → IPA',
-  id: 'Tiếng Indonesia · IPA',
+  vi: 'Vietnamese · Northern',
+  'vi-south': 'Vietnamese · Southern',
+  en: 'English · IPA',
+  ja: 'Japanese · Kana/Romaji → IPA',
+  ko: 'Korean · Hangul → IPA',
+  zh: 'Chinese · Pinyin → IPA',
+  fr: 'French · IPA',
+  es: 'Spanish · IPA',
+  de: 'German · IPA',
+  it: 'Italian · IPA',
+  pt: 'Portuguese · IPA',
+  ru: 'Russian · Cyrillic → IPA',
+  th: 'Thai · Romanized → IPA',
+  id: 'Indonesian · IPA',
 };
 
 export function textToIpa(text: string, voiceCode: string): IpaResult {
@@ -427,18 +427,18 @@ export function textToIpa(text: string, voiceCode: string): IpaResult {
   }
 
   const labelKey = isVi ? (isViSouth ? 'vi-south' : 'vi') : norm.split(/[-_]/)[0];
-  const dialectLabel = LANG_LABELS[labelKey] ?? `Mã giọng · ${voiceCode}`;
+  const dialectLabel = LANG_LABELS[labelKey] ?? `Voice · ${voiceCode}`;
   const note = isVi
-    ? 'Chuyển đổi theo quy tắc âm vị học tiếng Việt (phụ âm đầu, vần, phụ âm cuối và 6 thanh điệu).'
+    ? 'Converted using Vietnamese phonology rules (initial, medial, nucleus, coda, and 6 tones).'
     : isJa
-      ? 'Chuyển đổi trực tiếp Hiragana/Katakana và Romaji sang IPA tiếng Nhật.'
+      ? 'Converted from Hiragana/Katakana and Romaji to Japanese IPA.'
       : isKo
-        ? 'Tách âm tố Hangul (초성/중성/종성) tự động sang chuẩn IPA tiếng Hàn.'
+        ? 'Decomposed Hangul syllables into Jamo phonemes mapped to Korean IPA.'
         : isRu
-          ? 'Ánh xạ bảng chữ cái Cyrillic tiếng Nga sang IPA.'
+          ? 'Mapped Russian Cyrillic characters to IPA.'
           : isEn
-            ? 'Chuyển đổi bằng từ điển phát âm tiếng Anh thông dụng và quy tắc G2P.'
-            : 'Chuyển đổi ngữ âm gần đúng theo quy tắc ngôn ngữ đích.';
+            ? 'Converted using English pronunciation lexicon and G2P rules.'
+            : 'Approximated grapheme-to-phoneme conversion for target language.';
 
   return {
     fullIpa: ipaParts.length > 0 ? `/${ipaParts.join(' ')}/` : '',

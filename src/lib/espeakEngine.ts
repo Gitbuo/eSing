@@ -59,7 +59,7 @@ function ensureCdnScriptLoaded(): Promise<void> {
       existing.addEventListener('load', () => resolve(), { once: true });
       existing.addEventListener(
         'error',
-        () => reject(new Error('Không thể tải thư viện espeakng.min.js từ CDN.')),
+        () => reject(new Error('Failed to load espeakng.min.js from CDN.')),
         { once: true }
       );
       return;
@@ -70,7 +70,7 @@ function ensureCdnScriptLoaded(): Promise<void> {
     script.async = true;
     script.onload = () => resolve();
     script.onerror = () =>
-      reject(new Error('Không thể tải thư viện espeakng.min.js từ CDN.'));
+      reject(new Error('Failed to load espeakng.min.js from CDN.'));
     document.head.appendChild(script);
   });
 
@@ -107,7 +107,7 @@ class EspeakEngine {
     this.initPromise = (async () => {
       await ensureCdnScriptLoaded();
       if (typeof window.eSpeakNG !== 'function') {
-        throw new Error('Không tìm thấy hàm khởi tạo eSpeakNG từ CDN.');
+        throw new Error('eSpeakNG constructor not found from CDN script.');
       }
 
       this.workerUrl = createWorkerBlobUrl();
@@ -116,7 +116,7 @@ class EspeakEngine {
         const timeout = window.setTimeout(() => {
           reject(
             new Error(
-              'Hết thời gian tải dữ liệu giọng nói espeakng.js. Vui lòng kiểm tra kết nối mạng.'
+              'Timed out loading espeakng.js voice data. Check your network connection.'
             )
           );
         }, 25000);
@@ -133,7 +133,7 @@ class EspeakEngine {
             window.clearTimeout(timeout);
             reject(
               new Error(
-                `Lỗi Web Worker của espeakng.js: ${err.message || 'Không thể khởi tạo'}`
+                `espeakng.js Web Worker error: ${err.message || 'Initialization failed'}`
               )
             );
           });
@@ -218,14 +218,14 @@ class EspeakEngine {
   ): Promise<SynthesisResult> {
     const cleanText = text.trim();
     if (!cleanText) {
-      return Promise.reject(new Error('Vui lòng nhập văn bản cần đọc.'));
+      return Promise.reject(new Error('Please enter text or lyrics to synthesize.'));
     }
 
     const run = async (): Promise<SynthesisResult> => {
       await this.init();
       const tts = this.instance;
       if (!tts) {
-        throw new Error('Engine espeakng.js chưa sẵn sàng.');
+        throw new Error('espeakng.js engine is not ready.');
       }
 
       const clampedRate = Math.max(80, Math.min(450, Math.round(rate)));
@@ -242,7 +242,7 @@ class EspeakEngine {
         let totalMonoSamples = 0;
 
         const timeout = window.setTimeout(() => {
-          reject(new Error('Quá thời gian tổng hợp âm thanh. Hãy thử đoạn văn ngắn hơn.'));
+          reject(new Error('Audio synthesis timed out. Try a shorter phrase.'));
         }, 30000);
 
         tts.synthesize(cleanText, (samplesBuffer, events) => {

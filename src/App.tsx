@@ -14,7 +14,7 @@ import {
   Square,
   TrendingUp,
 } from 'lucide-react';
-import { ArrangerStrip } from './components/ArrangerStrip';
+import { ArrangerStrip, type ArrangerTrackId } from './components/ArrangerStrip';
 import { MenuBar } from './components/MenuBar';
 import { MixerConsole } from './components/MixerConsole';
 import { PianoRoll } from './components/PianoRoll';
@@ -53,7 +53,7 @@ import {
 
 type EditorTab = 'musical' | 'voice' | 'style';
 
-const DEFAULT_PRESET = SONG_PRESETS[0];
+const DEFAULT_PRESET = SONG_PRESETS.find((p) => p.id === 'twinkle') || SONG_PRESETS[0];
 
 function formatLedCounter(beat: number): string {
   const bar = Math.floor(beat / 4) + 1;
@@ -134,10 +134,11 @@ export default function App() {
   const [showPitchCurve, setShowPitchCurve] = useState(true);
   const [showWaveform, setShowWaveform] = useState(false);
 
-  // Track mute toggles
+  // Track mute & solo toggles
   const [vocalMuted, setVocalMuted] = useState(false);
   const [harmonyMuted, setHarmonyMuted] = useState(false);
   const [padMuted, setPadMuted] = useState(false);
+  const [soloTrack, setSoloTrack] = useState<ArrangerTrackId | null>(null);
 
   const [params, setParams] = useState<SvsParams>({
     mode: 'formant',
@@ -171,11 +172,19 @@ export default function App() {
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedNoteId;
 
+  const isVocalAudible = soloTrack ? soloTrack === 'vocal' : !vocalMuted;
+  const isHarmonyAudible = params.harmony && (soloTrack ? soloTrack === 'harmony' : !harmonyMuted);
+  const isPadAudible = params.backingPad && (soloTrack ? soloTrack === 'pad' : !padMuted);
+
   const effectiveParams: SvsParams = {
     ...params,
-    volume: vocalMuted ? 0 : params.volume,
-    harmony: params.harmony && !harmonyMuted,
-    backingPad: params.backingPad && !padMuted,
+    volume: isVocalAudible ? params.volume : 0,
+    harmony: isHarmonyAudible,
+    backingPad: isPadAudible,
+  };
+
+  const handleToggleSolo = (track: ArrangerTrackId) => {
+    setSoloTrack((cur) => (cur === track ? null : track));
   };
 
   const flashToast = useCallback((msg: string) => {
@@ -196,7 +205,7 @@ export default function App() {
       return;
     }
     if (notes.length === 0) {
-      flashToast('Chưa có nốt nào trên Piano Roll.');
+      flashToast('No notes on the Piano Roll yet.');
       return;
     }
     setIsPlaying(true);
@@ -215,10 +224,10 @@ export default function App() {
           setActiveNoteId(null);
         },
       });
-      if (usedFallback) flashToast('CDN espeakng.js không phản hồi — phát bằng Formant SVS.');
+      if (usedFallback) flashToast('espeakng.js CDN unavailable — falling back to Formant SVS.');
     } catch {
       setIsPlaying(false);
-      flashToast('Không thể khởi tạo Web Audio.');
+      flashToast('Could not initialize Web Audio.');
     }
   }, [isPlaying, handleStop, notes, chords, effectiveParams, params.totalBeats, playheadBeat, loop, flashToast]);
 
@@ -286,7 +295,7 @@ export default function App() {
     setLyricsLine('');
     setParams((prev) => ({ ...prev, pitchCurve: [], totalBeats: 16 }));
     setSelectedNoteId(null);
-    flashToast('Đã tạo dự án mới.');
+    flashToast('Created new project.');
   };
 
   const handleImportFile = async (file: File) => {
@@ -307,9 +316,9 @@ export default function App() {
         language: proj.language || prev.language,
         pitchCurve: proj.pitchCurve || [],
       }));
-      flashToast(`Đã nhập ${proj.format} (${proj.notes.length} nốt).`);
+      flashToast(`Imported ${proj.format} (${proj.notes.length} notes).`);
     } catch (err) {
-      flashToast(err instanceof Error ? err.message : 'Lỗi đọc file dự án.');
+      flashToast(err instanceof Error ? err.message : 'Failed to read project file.');
     }
   };
 
@@ -338,7 +347,7 @@ export default function App() {
         `${safe}.esing.json`
       );
     }
-    flashToast(`Đã xuất ${safe}.${format}`);
+    flashToast(`Exported ${safe}.${format}`);
   };
 
   const handleExportWav = async () => {
@@ -349,9 +358,9 @@ export default function App() {
         if (s) setStatusToast(s);
       });
       triggerDownload(blob, `${partName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'esing'}.wav`);
-      flashToast('Đã xuất Audio Mixdown (.wav)');
+      flashToast('Exported Audio Mixdown (.wav)');
     } catch {
-      flashToast('Không thể kết xuất WAV.');
+      flashToast('Failed to render WAV.');
     } finally {
       setIsExporting(false);
     }
@@ -365,7 +374,7 @@ export default function App() {
         .sort((a, b) => a.start - b.start)
         .map((n, i) => ({ ...n, lyric: tokens[i % tokens.length] }))
     );
-    flashToast(`Đã gắn ${tokens.length} âm tiết.`);
+    flashToast(`Assigned ${tokens.length} syllables.`);
   };
 
   const handleRandomMelody = () => {
@@ -373,7 +382,7 @@ export default function App() {
     const res = generateRandomMelody(scale, params.totalBeats, lyricsLine);
     setNotes(res.notes);
     setChords(res.chords);
-    flashToast('Đã tạo giai điệu ngẫu hứng.');
+    flashToast('Generated random melody.');
   };
 
   const toolButtonClass = (active: boolean, activeColor = 'bg-[#1D72A8] border-[#4AB3F4] text-white') =>
@@ -558,18 +567,25 @@ export default function App() {
           {showArranger && (
             <ArrangerStrip
               notes={notes}
+              chords={chords}
               totalBeats={params.totalBeats}
-              bpm={params.bpm}
               partName={partName}
               playheadBeat={playheadBeat}
+              activeNoteId={activeNoteId}
+              selectedNoteId={selectedNoteId}
               harmonyEnabled={params.harmony}
               backingEnabled={params.backingPad}
               vocalMuted={vocalMuted}
               harmonyMuted={harmonyMuted}
               padMuted={padMuted}
+              soloTrack={soloTrack}
               onToggleVocalMute={() => setVocalMuted((v) => !v)}
               onToggleHarmonyMute={() => setHarmonyMuted((v) => !v)}
               onTogglePadMute={() => setPadMuted((v) => !v)}
+              onToggleSolo={handleToggleSolo}
+              onToggleHarmony={() => setParams((p) => ({ ...p, harmony: !p.harmony }))}
+              onToggleBacking={() => setParams((p) => ({ ...p, backingPad: !p.backingPad }))}
+              onTotalBeatsChange={(beats) => setParams((p) => ({ ...p, totalBeats: beats }))}
               onSeekBeat={(b) => setPlayheadBeat(b)}
             />
           )}
@@ -753,7 +769,7 @@ export default function App() {
                   >
                     <div className="text-xs font-semibold">Formant SVS</div>
                     <div className="text-[10px] opacity-80 mt-0.5">
-                      4-band Klatt vocal tract morphing theo IPA
+                      4-band Klatt vocal tract morphing driven by IPA
                     </div>
                   </button>
                   <button
@@ -767,7 +783,7 @@ export default function App() {
                   >
                     <div className="text-xs font-semibold">eSpeak Vocal</div>
                     <div className="text-[10px] opacity-80 mt-0.5">
-                      Âm tiết thật từ espeakng.js CDN dịch cao độ
+                      Real espeakng.js CDN syllables pitch-shifted to notes
                     </div>
                   </button>
                 </div>

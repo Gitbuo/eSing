@@ -214,7 +214,7 @@ export function SingerPartPanel({
             type="button"
             onClick={onClose}
             className="text-xs text-[#9CA3AF] hover:text-white px-1"
-            title="Ẩn bảng SingerPart"
+            title="Hide SingerPart Panel"
           >
             ×
           </button>
@@ -307,13 +307,13 @@ export function SingerPartPanel({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') onAssignLyrics();
                     }}
-                    placeholder="Gõ lời hát…"
+                    placeholder="Type lyrics…"
                     className="flex-1 min-w-0 h-6 bg-[#171717] border border-[#3C3C3C] rounded-[2px] px-1.5 text-[11px] text-white focus:border-[#2395D8] focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={onAssignLyrics}
-                    title="Gắn lời vào các nốt"
+                    title="Assign lyrics to notes"
                     className="h-6 px-2 bg-[#1D72A8] hover:bg-[#2395D8] text-white rounded-[2px] text-[10px] inline-flex items-center gap-1 shrink-0"
                   >
                     <Wand2 className="w-3 h-3" />

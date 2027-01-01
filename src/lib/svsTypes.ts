@@ -23,19 +23,19 @@ export interface LanguageOption {
 }
 
 export const LANGUAGE_OPTIONS: LanguageOption[] = [
-  { code: 'vi', name: 'Tiếng Việt', espeakCode: 'vi', sampleLyric: 'Nắng sớm lên rồi ta cùng hát vang bài ca bình minh' },
-  { code: 'en', name: 'Tiếng Anh', espeakCode: 'en', sampleLyric: 'Twin kle twin kle lit tle star how I won der what you are' },
-  { code: 'ja', name: 'Tiếng Nhật', espeakCode: 'ja', sampleLyric: 'さ く ら さ く は る の か ぜ う た お う' },
-  { code: 'ko', name: 'Tiếng Hàn', espeakCode: 'ko', sampleLyric: '사 랑 해 요 노 래 해 요 오 늘 도 빛 나' },
-  { code: 'zh', name: 'Tiếng Trung', espeakCode: 'cmn', sampleLyric: 'ni hao shi jie yi qi chang ge dao ming tian' },
-  { code: 'fr', name: 'Tiếng Pháp', espeakCode: 'fr', sampleLyric: 'Bon jour la vie chan tons en sem ble sous le ciel' },
-  { code: 'es', name: 'Tiếng Tây Ban Nha', espeakCode: 'es', sampleLyric: 'Ho la a mi go can ta conmigo hoy a qui' },
-  { code: 'de', name: 'Tiếng Đức', espeakCode: 'de', sampleLyric: 'Gu ten Mor gen lass uns sin gen in der Son ne' },
-  { code: 'it', name: 'Tiếng Ý', espeakCode: 'it', sampleLyric: 'Can ta bel la me lo di a nel la not te' },
-  { code: 'pt', name: 'Tiếng Bồ Đào Nha', espeakCode: 'pt', sampleLyric: 'Can ta jun to nes se di a tão bo ni to' },
-  { code: 'ru', name: 'Tiếng Nga', espeakCode: 'ru', sampleLyric: 'При вет мир по ём мы вмес те пес ню но ву ю' },
-  { code: 'th', name: 'Tiếng Thái', espeakCode: 'th', sampleLyric: 'sa wat dee ma rong phleng kan wan nee' },
-  { code: 'id', name: 'Tiếng Indonesia', espeakCode: 'id', sampleLyric: 'Se la mat pa gi ma ri ber nya nyi ber sa ma' },
+  { code: 'en', name: 'English', espeakCode: 'en', sampleLyric: 'Twin kle twin kle lit tle star how I won der what you are' },
+  { code: 'vi', name: 'Vietnamese', espeakCode: 'vi', sampleLyric: 'Nắng sớm lên rồi ta cùng hát vang bài ca bình minh' },
+  { code: 'ja', name: 'Japanese', espeakCode: 'ja', sampleLyric: 'さ く ら さ く は る の か ぜ う た お う' },
+  { code: 'ko', name: 'Korean', espeakCode: 'ko', sampleLyric: '사 랑 해 요 노 래 해 요 오 늘 도 빛 나' },
+  { code: 'zh', name: 'Chinese', espeakCode: 'cmn', sampleLyric: 'ni hao shi jie yi qi chang ge dao ming tian' },
+  { code: 'fr', name: 'French', espeakCode: 'fr', sampleLyric: 'Bon jour la vie chan tons en sem ble sous le ciel' },
+  { code: 'es', name: 'Spanish', espeakCode: 'es', sampleLyric: 'Ho la a mi go can ta conmigo hoy a qui' },
+  { code: 'de', name: 'German', espeakCode: 'de', sampleLyric: 'Gu ten Mor gen lass uns sin gen in der Son ne' },
+  { code: 'it', name: 'Italian', espeakCode: 'it', sampleLyric: 'Can ta bel la me lo di a nel la not te' },
+  { code: 'pt', name: 'Portuguese', espeakCode: 'pt', sampleLyric: 'Can ta jun to nes se di a tão bo ni to' },
+  { code: 'ru', name: 'Russian', espeakCode: 'ru', sampleLyric: 'При вет мир по ём мы вмес те пес ню но ву ю' },
+  { code: 'th', name: 'Thai', espeakCode: 'th', sampleLyric: 'sa wat dee ma rong phleng kan wan nee' },
+  { code: 'id', name: 'Indonesian', espeakCode: 'id', sampleLyric: 'Se la mat pa gi ma ri ber nya nyi ber sa ma' },
 ];
 
 export type ScaleId = 'free' | 'c_major' | 'a_minor' | 'c_pentatonic' | 'g_major';
@@ -159,11 +159,11 @@ export const SCALE_INTERVALS: Record<ScaleId, number[] | null> = {
 };
 
 export const SCALE_LABELS: Record<ScaleId, string> = {
-  free: 'Tự do (Chromatic)',
-  c_major: 'Đô trưởng (C Major)',
-  a_minor: 'La thứ (A Minor)',
-  c_pentatonic: 'Ngũ cung (Pentatonic)',
-  g_major: 'Sol trưởng (G Major)',
+  free: 'Chromatic (Free)',
+  c_major: 'C Major',
+  a_minor: 'A Minor',
+  c_pentatonic: 'C Pentatonic',
+  g_major: 'G Major',
 };
 
 export function snapMidiToScale(midi: number, scale: ScaleId): number {
@@ -191,8 +191,8 @@ export function isNoteInScale(midi: number, scale: ScaleId): boolean {
 export const VOICE_CHARACTERS: VoiceCharacter[] = [
   {
     id: 'soprano',
-    name: 'Nữ sáng',
-    desc: 'Trong trẻo, ngân cao',
+    name: 'Bright Soprano',
+    desc: 'Clear and soaring high register',
     formantShift: 3.2,
     breathiness: 0.22,
     vibrato: 0.52,
@@ -202,8 +202,8 @@ export const VOICE_CHARACTERS: VoiceCharacter[] = [
   },
   {
     id: 'alto',
-    name: 'Nữ ấm',
-    desc: 'Mềm mại, giàu hơi',
+    name: 'Warm Alto',
+    desc: 'Soft and breathy tone',
     formantShift: 1.4,
     breathiness: 0.34,
     vibrato: 0.45,
@@ -213,8 +213,8 @@ export const VOICE_CHARACTERS: VoiceCharacter[] = [
   },
   {
     id: 'baritone',
-    name: 'Nam trầm',
-    desc: 'Dày dặn, cổ điển',
+    name: 'Deep Baritone',
+    desc: 'Rich and classic low timbre',
     formantShift: -2.6,
     breathiness: 0.14,
     vibrato: 0.4,
@@ -224,8 +224,8 @@ export const VOICE_CHARACTERS: VoiceCharacter[] = [
   },
   {
     id: 'cyber',
-    name: 'Mèo máy',
-    desc: 'Robot tổng hợp sắc nét',
+    name: 'Cyber Robot',
+    desc: 'Crisp synthesized robotic vocal',
     formantShift: 4.5,
     breathiness: 0.04,
     vibrato: 0.15,
@@ -236,8 +236,8 @@ export const VOICE_CHARACTERS: VoiceCharacter[] = [
   },
   {
     id: 'angel',
-    name: 'Hợp xướng',
-    desc: 'Êm dịu, vang rộng',
+    name: 'Angel Choir',
+    desc: 'Lush, airy, and spacious',
     formantShift: 2.2,
     breathiness: 0.46,
     vibrato: 0.62,
@@ -260,7 +260,7 @@ export function getEspeakVoiceCode(lang: SvsLanguageCode): string {
 export const SONG_PRESETS: SongPreset[] = [
   {
     id: 'binh-minh',
-    name: 'Bình minh (VI)',
+    name: 'Sunrise (VI)',
     language: 'vi',
     bpm: 112,
     totalBeats: 16,
@@ -327,7 +327,7 @@ export const SONG_PRESETS: SongPreset[] = [
   },
   {
     id: 'chuc-mung',
-    name: 'Chúc mừng sinh nhật (VI)',
+    name: 'Happy Birthday (VI)',
     language: 'vi',
     bpm: 120,
     totalBeats: 16,
@@ -389,7 +389,7 @@ export const SONG_PRESETS: SongPreset[] = [
   },
   {
     id: 'arirang-ko',
-    name: '빛나는 노래 (KO)',
+    name: 'Shining Song (KO)',
     language: 'ko',
     bpm: 102,
     totalBeats: 16,

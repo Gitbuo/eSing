@@ -1,4 +1,4 @@
 {
-  "name": "eSing — Text-to-Speech & IPA",
-  "description": "Ứng dụng web tổng hợp giọng nói (Text-to-Speech), xuất phiên âm IPA và tải file WAV chạy hoàn toàn trên trình duyệt bằng espeakng.js."
+  "name": "eSing SVS Editor",
+  "description": "Browser-based Singing Voice Synthesizer (SVS) editor with Piano Roll, Pitch Bend automation, SingerPart inspector, Mixer console, and UST/USTX/SVP/VSQX/VPR/MusicXML/MIDI support."
 }

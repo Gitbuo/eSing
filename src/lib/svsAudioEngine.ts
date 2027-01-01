@@ -450,7 +450,7 @@ class SvsAudioEngine {
       const syl = uniqueLyrics[i];
       const key = `${params.language}|${params.espeakBasePitch}|${syl}`;
       if (this.espeakBuffers.has(key)) continue;
-      onProgress?.(`Đang tạo âm tiết ${i + 1}/${uniqueLyrics.length}: "${syl}"`);
+      onProgress?.(`Synthesizing syllable ${i + 1}/${uniqueLyrics.length}: "${syl}"`);
       try {
         const res = await espeakEngine.synthesize(
           syl,
@@ -738,7 +738,7 @@ class SvsAudioEngine {
       if (!ok) usedFallback = true;
     }
 
-    onStatus?.('Đang xuất âm thanh WAV 44.1kHz…');
+    onStatus?.('Rendering 44.1 kHz stereo WAV…');
     const sampleRate = 44100;
     const secPerBeat = 60 / Math.max(40, params.bpm);
     const tailSec = 1.6;
