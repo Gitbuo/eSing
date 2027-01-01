@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: #1b1b1b;
+    color: #e5e7eb;
+    font-family: var(--font-sans);
+  }
+
+  /* Authentic matte charcoal DAW sliders */
+  input[type="range"].v-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 3px;
+    border-radius: 1px;
+    background: #141414;
+    border: 1px solid #3c3c3c;
+    outline: none;
+    cursor: pointer;
+  }
+
+  input[type="range"].v-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 10px;
+    height: 12px;
+    border-radius: 2px;
+    background: #2395d8;
+    border: 1px solid #8dd1f7;
+    cursor: pointer;
+  }
+
+  input[type="range"].v-slider::-moz-range-thumb {
+    width: 10px;
+    height: 12px;
+    border-radius: 2px;
+    background: #2395d8;
+    border: 1px solid #8dd1f7;
+    cursor: pointer;
+  }
+
+  .v-scroll::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  .v-scroll::-webkit-scrollbar-track {
+    background: #1b1b1b;
+  }
+
+  .v-scroll::-webkit-scrollbar-thumb {
+    background: #424242;
+    border-radius: 2px;
+    border: 2px solid #1b1b1b;
+  }
+
+  .v-scroll::-webkit-scrollbar-thumb:hover {
+    background: #575757;
+  }
+
+  .v-bracket-label {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 9px;
+    letter-spacing: 0.06em;
+    color: #9ca3af;
+    text-transform: uppercase;
+    user-select: none;
+  }
+
+  .v-bracket-label::before,
+  .v-bracket-label::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: #4a4a4a;
+  }
+
+  .v-group-frame {
+    border-left: 1px solid #4a4a4a;
+    border-right: 1px solid #4a4a4a;
+    padding: 0 6px;
+  }
+}

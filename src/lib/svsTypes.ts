@@ -1,0 +1,420 @@
+export type SvsEngineMode = 'formant' | 'espeak';
+
+export type SvsLanguageCode =
+  | 'vi'
+  | 'en'
+  | 'ja'
+  | 'ko'
+  | 'zh'
+  | 'fr'
+  | 'es'
+  | 'de'
+  | 'it'
+  | 'pt'
+  | 'ru'
+  | 'th'
+  | 'id';
+
+export interface LanguageOption {
+  code: SvsLanguageCode;
+  name: string;
+  espeakCode: string;
+  sampleLyric: string;
+}
+
+export const LANGUAGE_OPTIONS: LanguageOption[] = [
+  { code: 'vi', name: 'Tiếng Việt', espeakCode: 'vi', sampleLyric: 'Nắng sớm lên rồi ta cùng hát vang bài ca bình minh' },
+  { code: 'en', name: 'Tiếng Anh', espeakCode: 'en', sampleLyric: 'Twin kle twin kle lit tle star how I won der what you are' },
+  { code: 'ja', name: 'Tiếng Nhật', espeakCode: 'ja', sampleLyric: 'さ く ら さ く は る の か ぜ う た お う' },
+  { code: 'ko', name: 'Tiếng Hàn', espeakCode: 'ko', sampleLyric: '사 랑 해 요 노 래 해 요 오 늘 도 빛 나' },
+  { code: 'zh', name: 'Tiếng Trung', espeakCode: 'cmn', sampleLyric: 'ni hao shi jie yi qi chang ge dao ming tian' },
+  { code: 'fr', name: 'Tiếng Pháp', espeakCode: 'fr', sampleLyric: 'Bon jour la vie chan tons en sem ble sous le ciel' },
+  { code: 'es', name: 'Tiếng Tây Ban Nha', espeakCode: 'es', sampleLyric: 'Ho la a mi go can ta conmigo hoy a qui' },
+  { code: 'de', name: 'Tiếng Đức', espeakCode: 'de', sampleLyric: 'Gu ten Mor gen lass uns sin gen in der Son ne' },
+  { code: 'it', name: 'Tiếng Ý', espeakCode: 'it', sampleLyric: 'Can ta bel la me lo di a nel la not te' },
+  { code: 'pt', name: 'Tiếng Bồ Đào Nha', espeakCode: 'pt', sampleLyric: 'Can ta jun to nes se di a tão bo ni to' },
+  { code: 'ru', name: 'Tiếng Nga', espeakCode: 'ru', sampleLyric: 'При вет мир по ём мы вмес те пес ню но ву ю' },
+  { code: 'th', name: 'Tiếng Thái', espeakCode: 'th', sampleLyric: 'sa wat dee ma rong phleng kan wan nee' },
+  { code: 'id', name: 'Tiếng Indonesia', espeakCode: 'id', sampleLyric: 'Se la mat pa gi ma ri ber nya nyi ber sa ma' },
+];
+
+export type ScaleId = 'free' | 'c_major' | 'a_minor' | 'c_pentatonic' | 'g_major';
+
+export type PianoRollTool = 'select' | 'draw' | 'pitch' | 'erase';
+
+export interface PitchPoint {
+  beat: number; // Position in quarter-note beats (0 .. totalBeats)
+  offset: number; // Pitch deviation in semitones (-6 .. +6)
+}
+
+export interface SvsNote {
+  id: string;
+  pitch: number; // MIDI note number (e.g. 60 = C4)
+  start: number; // In beats (quarter notes, 0-based)
+  duration: number; // In beats
+  lyric: string;
+  velocity?: number; // 0..1
+}
+
+export interface BackingChord {
+  start: number; // In beats
+  duration: number; // In beats
+  notes: number[]; // MIDI notes
+}
+
+export interface VoiceCharacter {
+  id: string;
+  name: string;
+  desc: string;
+  formantShift: number; // Semitones
+  breathiness: number; // 0..1
+  vibrato: number; // 0..1
+  octaveShift: number; // -1, 0, +1
+  harmonyInterval: number;
+  robotMode?: boolean;
+  espeakBasePitch: number; // 0..99
+}
+
+export interface SvsParams {
+  mode: SvsEngineMode;
+  language: SvsLanguageCode;
+  bpm: number;
+  totalBeats: number;
+  formantShift: number; // -6 .. +6 semitones
+  vibrato: number; // 0 .. 1
+  legato: number; // 0 .. 1
+  breathiness: number; // 0 .. 1
+  reverb: number; // 0 .. 1
+  harmony: boolean;
+  backingPad: boolean;
+  robotMode: boolean;
+  octaveShift: number; // -1, 0, 1
+  volume: number; // 0 .. 1
+  espeakRate: number;
+  espeakBasePitch: number;
+  pitchCurve: PitchPoint[]; // Freehand pitch bend automation (sorted by beat)
+}
+
+export interface SongPreset {
+  id: string;
+  name: string;
+  language: SvsLanguageCode;
+  bpm: number;
+  totalBeats: number;
+  scale: ScaleId;
+  lyricsText: string;
+  chords: BackingChord[];
+  notes: SvsNote[];
+  pitchCurve?: PitchPoint[];
+}
+
+export const MIN_MIDI = 48; // C3
+export const MAX_MIDI = 76; // E5
+
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const BLACK_KEY_OFFSETS = new Set([1, 3, 6, 8, 10]);
+
+export function midiToNoteName(midi: number): string {
+  const octave = Math.floor(midi / 12) - 1;
+  return `${NOTE_NAMES[((midi % 12) + 12) % 12]}${octave}`;
+}
+
+export function isBlackKey(midi: number): boolean {
+  return BLACK_KEY_OFFSETS.has(((midi % 12) + 12) % 12);
+}
+
+export function midiToFreq(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+export function samplePitchOffset(curve: PitchPoint[], beat: number): number {
+  if (!curve || curve.length === 0) return 0;
+  if (beat <= curve[0].beat) return Math.abs(beat - curve[0].beat) < 0.12 ? curve[0].offset : 0;
+  const last = curve[curve.length - 1];
+  if (beat >= last.beat) return Math.abs(beat - last.beat) < 0.12 ? last.offset : 0;
+
+  let lo = 0;
+  let hi = curve.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (curve[mid].beat <= beat) lo = mid;
+    else hi = mid;
+  }
+  const a = curve[lo];
+  const b = curve[hi];
+  // Do not interpolate across large gaps where the user lifted the brush
+  if (b.beat - a.beat > 0.75) {
+    return 0;
+  }
+  const t = (beat - a.beat) / Math.max(0.0001, b.beat - a.beat);
+  return a.offset + (b.offset - a.offset) * t;
+}
+
+export const SCALE_INTERVALS: Record<ScaleId, number[] | null> = {
+  free: null,
+  c_major: [0, 2, 4, 5, 7, 9, 11],
+  a_minor: [9, 11, 0, 2, 4, 5, 7],
+  c_pentatonic: [0, 2, 4, 7, 9],
+  g_major: [7, 9, 11, 0, 2, 4, 6],
+};
+
+export const SCALE_LABELS: Record<ScaleId, string> = {
+  free: 'Tự do (Chromatic)',
+  c_major: 'Đô trưởng (C Major)',
+  a_minor: 'La thứ (A Minor)',
+  c_pentatonic: 'Ngũ cung (Pentatonic)',
+  g_major: 'Sol trưởng (G Major)',
+};
+
+export function snapMidiToScale(midi: number, scale: ScaleId): number {
+  const intervals = SCALE_INTERVALS[scale];
+  if (!intervals) return Math.max(MIN_MIDI, Math.min(MAX_MIDI, midi));
+  const clamped = Math.max(MIN_MIDI, Math.min(MAX_MIDI, midi));
+  if (intervals.includes(clamped % 12)) return clamped;
+  for (let delta = 1; delta <= 6; delta++) {
+    if (clamped + delta <= MAX_MIDI && intervals.includes((clamped + delta) % 12)) {
+      return clamped + delta;
+    }
+    if (clamped - delta >= MIN_MIDI && intervals.includes((clamped - delta) % 12)) {
+      return clamped - delta;
+    }
+  }
+  return clamped;
+}
+
+export function isNoteInScale(midi: number, scale: ScaleId): boolean {
+  const intervals = SCALE_INTERVALS[scale];
+  if (!intervals) return true;
+  return intervals.includes(((midi % 12) + 12) % 12);
+}
+
+export const VOICE_CHARACTERS: VoiceCharacter[] = [
+  {
+    id: 'soprano',
+    name: 'Nữ sáng',
+    desc: 'Trong trẻo, ngân cao',
+    formantShift: 3.2,
+    breathiness: 0.22,
+    vibrato: 0.52,
+    octaveShift: 0,
+    harmonyInterval: 4,
+    espeakBasePitch: 68,
+  },
+  {
+    id: 'alto',
+    name: 'Nữ ấm',
+    desc: 'Mềm mại, giàu hơi',
+    formantShift: 1.4,
+    breathiness: 0.34,
+    vibrato: 0.45,
+    octaveShift: 0,
+    harmonyInterval: 3,
+    espeakBasePitch: 56,
+  },
+  {
+    id: 'baritone',
+    name: 'Nam trầm',
+    desc: 'Dày dặn, cổ điển',
+    formantShift: -2.6,
+    breathiness: 0.14,
+    vibrato: 0.4,
+    octaveShift: -1,
+    harmonyInterval: 7,
+    espeakBasePitch: 36,
+  },
+  {
+    id: 'cyber',
+    name: 'Mèo máy',
+    desc: 'Robot tổng hợp sắc nét',
+    formantShift: 4.5,
+    breathiness: 0.04,
+    vibrato: 0.15,
+    octaveShift: 0,
+    harmonyInterval: 7,
+    robotMode: true,
+    espeakBasePitch: 60,
+  },
+  {
+    id: 'angel',
+    name: 'Hợp xướng',
+    desc: 'Êm dịu, vang rộng',
+    formantShift: 2.2,
+    breathiness: 0.46,
+    vibrato: 0.62,
+    octaveShift: 0,
+    harmonyInterval: 4,
+    espeakBasePitch: 62,
+  },
+];
+
+let uidCounter = 1;
+export function nextNoteId(prefix = 'n'): string {
+  uidCounter += 1;
+  return `${prefix}-${Date.now().toString(36)}-${uidCounter}`;
+}
+
+export function getEspeakVoiceCode(lang: SvsLanguageCode): string {
+  return LANGUAGE_OPTIONS.find((l) => l.code === lang)?.espeakCode || lang;
+}
+
+export const SONG_PRESETS: SongPreset[] = [
+  {
+    id: 'binh-minh',
+    name: 'Bình minh (VI)',
+    language: 'vi',
+    bpm: 112,
+    totalBeats: 16,
+    scale: 'c_major',
+    lyricsText: 'Nắng sớm lên rồi ta cùng hát vang bài ca bình minh',
+    chords: [
+      { start: 0, duration: 4, notes: [48, 52, 55] },
+      { start: 4, duration: 4, notes: [45, 48, 52] },
+      { start: 8, duration: 4, notes: [41, 45, 48] },
+      { start: 12, duration: 4, notes: [43, 47, 50] },
+    ],
+    notes: [
+      { id: 'bm-1', pitch: 60, start: 0, duration: 1, lyric: 'Nắng' },
+      { id: 'bm-2', pitch: 64, start: 1, duration: 1, lyric: 'sớm' },
+      { id: 'bm-3', pitch: 67, start: 2, duration: 1.5, lyric: 'lên' },
+      { id: 'bm-4', pitch: 64, start: 3.5, duration: 0.5, lyric: 'rồi' },
+      { id: 'bm-5', pitch: 69, start: 4, duration: 1, lyric: 'ta' },
+      { id: 'bm-6', pitch: 67, start: 5, duration: 1, lyric: 'cùng' },
+      { id: 'bm-7', pitch: 64, start: 6, duration: 2, lyric: 'hát' },
+      { id: 'bm-8', pitch: 65, start: 8, duration: 1, lyric: 'vang' },
+      { id: 'bm-9', pitch: 64, start: 9, duration: 1, lyric: 'bài' },
+      { id: 'bm-10', pitch: 62, start: 10, duration: 1, lyric: 'ca' },
+      { id: 'bm-11', pitch: 64, start: 11, duration: 1, lyric: 'bình' },
+      { id: 'bm-12', pitch: 62, start: 12, duration: 1.5, lyric: 'minh' },
+      { id: 'bm-13', pitch: 67, start: 13.5, duration: 2.5, lyric: 'ơi' },
+    ],
+    pitchCurve: [
+      { beat: 13.5, offset: -0.6 },
+      { beat: 13.9, offset: 0.35 },
+      { beat: 14.3, offset: 0 },
+      { beat: 14.7, offset: 0.2 },
+      { beat: 15.2, offset: 0 },
+    ],
+  },
+  {
+    id: 'sakura',
+    name: 'Sakura (JA)',
+    language: 'ja',
+    bpm: 96,
+    totalBeats: 16,
+    scale: 'a_minor',
+    lyricsText: 'さ く ら さ く ら や よ い の そ ら は',
+    chords: [
+      { start: 0, duration: 4, notes: [45, 48, 52] },
+      { start: 4, duration: 4, notes: [45, 48, 52] },
+      { start: 8, duration: 4, notes: [41, 45, 48] },
+      { start: 12, duration: 4, notes: [40, 44, 47] },
+    ],
+    notes: [
+      { id: 'sk-1', pitch: 69, start: 0, duration: 1, lyric: 'さ' },
+      { id: 'sk-2', pitch: 69, start: 1, duration: 1, lyric: 'く' },
+      { id: 'sk-3', pitch: 71, start: 2, duration: 2, lyric: 'ら' },
+      { id: 'sk-4', pitch: 69, start: 4, duration: 1, lyric: 'さ' },
+      { id: 'sk-5', pitch: 69, start: 5, duration: 1, lyric: 'く' },
+      { id: 'sk-6', pitch: 71, start: 6, duration: 2, lyric: 'ら' },
+      { id: 'sk-7', pitch: 69, start: 8, duration: 1, lyric: 'や' },
+      { id: 'sk-8', pitch: 71, start: 9, duration: 1, lyric: 'よ' },
+      { id: 'sk-9', pitch: 72, start: 10, duration: 1, lyric: 'い' },
+      { id: 'sk-10', pitch: 71, start: 11, duration: 1, lyric: 'の' },
+      { id: 'sk-11', pitch: 69, start: 12, duration: 1, lyric: 'そ' },
+      { id: 'sk-12', pitch: 71, start: 13, duration: 1, lyric: 'ら' },
+      { id: 'sk-13', pitch: 69, start: 14, duration: 2, lyric: 'は' },
+    ],
+  },
+  {
+    id: 'chuc-mung',
+    name: 'Chúc mừng sinh nhật (VI)',
+    language: 'vi',
+    bpm: 120,
+    totalBeats: 16,
+    scale: 'c_major',
+    lyricsText: 'Chúc mừng sinh nhật bạn nhé chúc mừng bạn mãi vui tươi',
+    chords: [
+      { start: 0, duration: 4, notes: [48, 52, 55] },
+      { start: 4, duration: 4, notes: [43, 47, 50] },
+      { start: 8, duration: 4, notes: [43, 47, 50] },
+      { start: 12, duration: 4, notes: [48, 52, 55] },
+    ],
+    notes: [
+      { id: 'cm-1', pitch: 60, start: 0, duration: 0.75, lyric: 'Chúc' },
+      { id: 'cm-2', pitch: 60, start: 0.75, duration: 0.5, lyric: 'mừng' },
+      { id: 'cm-3', pitch: 62, start: 1.25, duration: 1, lyric: 'sinh' },
+      { id: 'cm-4', pitch: 60, start: 2.25, duration: 1, lyric: 'nhật' },
+      { id: 'cm-5', pitch: 65, start: 3.25, duration: 1, lyric: 'bạn' },
+      { id: 'cm-6', pitch: 64, start: 4.25, duration: 2, lyric: 'nhé' },
+      { id: 'cm-7', pitch: 60, start: 6.5, duration: 0.75, lyric: 'chúc' },
+      { id: 'cm-8', pitch: 60, start: 7.25, duration: 0.5, lyric: 'mừng' },
+      { id: 'cm-9', pitch: 62, start: 7.75, duration: 1, lyric: 'bạn' },
+      { id: 'cm-10', pitch: 60, start: 8.75, duration: 1, lyric: 'mãi' },
+      { id: 'cm-11', pitch: 67, start: 9.75, duration: 1, lyric: 'vui' },
+      { id: 'cm-12', pitch: 65, start: 10.75, duration: 2, lyric: 'tươi' },
+      { id: 'cm-13', pitch: 64, start: 13, duration: 1, lyric: 'ha' },
+      { id: 'cm-14', pitch: 60, start: 14, duration: 2, lyric: 'nha' },
+    ],
+  },
+  {
+    id: 'twinkle',
+    name: 'Twinkle Star (EN)',
+    language: 'en',
+    bpm: 108,
+    totalBeats: 16,
+    scale: 'c_major',
+    lyricsText: 'Twin kle twin kle lit tle star how I won der what you are',
+    chords: [
+      { start: 0, duration: 4, notes: [48, 52, 55] },
+      { start: 4, duration: 4, notes: [41, 45, 48] },
+      { start: 8, duration: 4, notes: [48, 52, 55] },
+      { start: 12, duration: 4, notes: [43, 47, 50] },
+    ],
+    notes: [
+      { id: 'tw-1', pitch: 60, start: 0, duration: 1, lyric: 'Twin' },
+      { id: 'tw-2', pitch: 60, start: 1, duration: 1, lyric: 'kle' },
+      { id: 'tw-3', pitch: 67, start: 2, duration: 1, lyric: 'twin' },
+      { id: 'tw-4', pitch: 67, start: 3, duration: 1, lyric: 'kle' },
+      { id: 'tw-5', pitch: 69, start: 4, duration: 1, lyric: 'lit' },
+      { id: 'tw-6', pitch: 69, start: 5, duration: 1, lyric: 'tle' },
+      { id: 'tw-7', pitch: 67, start: 6, duration: 2, lyric: 'star' },
+      { id: 'tw-8', pitch: 65, start: 8, duration: 1, lyric: 'how' },
+      { id: 'tw-9', pitch: 65, start: 9, duration: 1, lyric: 'I' },
+      { id: 'tw-10', pitch: 64, start: 10, duration: 1, lyric: 'won' },
+      { id: 'tw-11', pitch: 64, start: 11, duration: 1, lyric: 'der' },
+      { id: 'tw-12', pitch: 62, start: 12, duration: 1, lyric: 'what' },
+      { id: 'tw-13', pitch: 62, start: 13, duration: 1, lyric: 'you' },
+      { id: 'tw-14', pitch: 60, start: 14, duration: 2, lyric: 'are' },
+    ],
+  },
+  {
+    id: 'arirang-ko',
+    name: '빛나는 노래 (KO)',
+    language: 'ko',
+    bpm: 102,
+    totalBeats: 16,
+    scale: 'c_pentatonic',
+    lyricsText: '사 랑 해 요 노 래 해 요 오 늘 도 빛 나 라',
+    chords: [
+      { start: 0, duration: 4, notes: [48, 52, 55] },
+      { start: 4, duration: 4, notes: [45, 48, 52] },
+      { start: 8, duration: 4, notes: [41, 45, 48] },
+      { start: 12, duration: 4, notes: [43, 47, 50] },
+    ],
+    notes: [
+      { id: 'ko-1', pitch: 64, start: 0, duration: 1, lyric: '사' },
+      { id: 'ko-2', pitch: 67, start: 1, duration: 1, lyric: '랑' },
+      { id: 'ko-3', pitch: 69, start: 2, duration: 1, lyric: '해' },
+      { id: 'ko-4', pitch: 67, start: 3, duration: 1, lyric: '요' },
+      { id: 'ko-5', pitch: 64, start: 4, duration: 1, lyric: '노' },
+      { id: 'ko-6', pitch: 62, start: 5, duration: 1, lyric: '래' },
+      { id: 'ko-7', pitch: 60, start: 6, duration: 2, lyric: '해' },
+      { id: 'ko-8', pitch: 62, start: 8, duration: 1, lyric: '오' },
+      { id: 'ko-9', pitch: 64, start: 9, duration: 1, lyric: '늘' },
+      { id: 'ko-10', pitch: 67, start: 10, duration: 2, lyric: '도' },
+      { id: 'ko-11', pitch: 64, start: 12, duration: 1, lyric: '빛' },
+      { id: 'ko-12', pitch: 62, start: 13, duration: 1, lyric: '나' },
+      { id: 'ko-13', pitch: 60, start: 14, duration: 2, lyric: '라' },
+    ],
+  },
+];
