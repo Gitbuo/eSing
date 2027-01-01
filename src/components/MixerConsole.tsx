@@ -7,6 +7,7 @@ interface MixerConsoleProps {
   activeTrackId: string;
   masterVolume: number;
   isPlaying: boolean;
+  height?: number;
   onSelectTrack: (id: string) => void;
   onUpdateTrack: (id: string, patch: Partial<SvsTrack>) => void;
   onToggleSolo: (id: string) => void;
@@ -191,6 +192,7 @@ export function MixerConsole({
   activeTrackId,
   masterVolume,
   isPlaying,
+  height,
   onSelectTrack,
   onUpdateTrack,
   onToggleSolo,
@@ -225,7 +227,10 @@ export function MixerConsole({
   }, [isPlaying]);
 
   return (
-    <div className="h-[104px] lg:h-[124px] shrink-0 bg-[#1B1B1B] border-t border-[#0E0E0E] flex items-stretch justify-between overflow-x-auto v-scroll select-none">
+    <div
+      className="shrink-0 bg-[#1B1B1B] border-t border-[#0E0E0E] flex items-stretch justify-between overflow-x-auto v-scroll select-none"
+      style={{ height: height ? `${height}px` : undefined }}
+    >
       <div className="flex items-stretch">
         {tracks.map((track) => {
           const audible = hasSolo ? track.solo : !track.muted;

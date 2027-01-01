@@ -156,6 +156,107 @@ export function formatDurationCompact(beats: number, bpm: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+/**
+ * Enforce monophonic non-overlapping vocal notes on a single track.
+ * When `priorityId` is supplied (user created/moved/resized that note), neighbors
+ * are cleanly trimmed or removed if completely swallowed so notes never stack.
+ */
+export function resolveNoteOverlaps(notes: SvsNote[], priorityId?: string): SvsNote[] {
+  if (notes.length <= 1) return notes;
+  const MIN_DUR = 0.125;
+
+  if (priorityId) {
+    const target = notes.find((n) => n.id === priorityId);
+    if (!target) return resolveNoteOverlaps(notes);
+    const tStart = Math.max(0, target.start);
+    const tEnd = tStart + Math.max(MIN_DUR, target.duration);
+    const normalizedTarget: SvsNote = { ...target, start: tStart, duration: tEnd - tStart };
+
+    const adjusted: SvsNote[] = [normalizedTarget];
+    for (const n of notes) {
+      if (n.id === priorityId) continue;
+      const nStart = Math.max(0, n.start);
+      const nEnd = nStart + Math.max(MIN_DUR, n.duration);
+
+      // No overlap
+      if (nEnd <= tStart + 0.001 || nStart >= tEnd - 0.001) {
+        adjusted.push({ ...n, start: nStart, duration: nEnd - nStart });
+        continue;
+      }
+      // Existing note completely swallowed by target -> drop it
+      if (nStart >= tStart - 0.001 && nEnd <= tEnd + 0.001) {
+        continue;
+      }
+      // Existing note spans over target -> keep the longer tail cleanly after target
+      if (nStart < tStart && nEnd > tEnd) {
+        const leftDur = tStart - nStart;
+        const rightDur = nEnd - tEnd;
+        if (leftDur >= MIN_DUR) {
+          adjusted.push({ ...n, start: nStart, duration: Number(leftDur.toFixed(4)) });
+        }
+        if (rightDur >= MIN_DUR) {
+          adjusted.push({
+            ...n,
+            id: leftDur >= MIN_DUR ? nextNoteId('n') : n.id,
+            start: Number(tEnd.toFixed(4)),
+            duration: Number(rightDur.toFixed(4)),
+          });
+        }
+        continue;
+      }
+      // Existing note overlaps target start -> trim its right edge
+      if (nStart < tStart && nEnd > tStart) {
+        const trimmed = tStart - nStart;
+        if (trimmed >= MIN_DUR) {
+          adjusted.push({ ...n, start: nStart, duration: Number(trimmed.toFixed(4)) });
+        }
+        continue;
+      }
+      // Existing note overlaps target end -> push its left edge forward
+      if (nStart >= tStart && nStart < tEnd && nEnd > tEnd) {
+        const remaining = nEnd - tEnd;
+        if (remaining >= MIN_DUR) {
+          adjusted.push({
+            ...n,
+            start: Number(tEnd.toFixed(4)),
+            duration: Number(remaining.toFixed(4)),
+          });
+        }
+      }
+    }
+    return adjusted.sort((a, b) => a.start - b.start);
+  }
+
+  // General left-to-right monophonic cleanup (used on import / generation)
+  const sorted = [...notes]
+    .map((n) => ({ ...n, start: Math.max(0, n.start), duration: Math.max(MIN_DUR, n.duration) }))
+    .sort((a, b) => a.start - b.start || b.duration - a.duration);
+
+  const out: SvsNote[] = [];
+  for (const curr of sorted) {
+    if (out.length === 0) {
+      out.push(curr);
+      continue;
+    }
+    const prev = out[out.length - 1];
+    // Duplicate stacked at nearly the same beat -> keep the first one
+    if (Math.abs(curr.start - prev.start) < 0.04) {
+      continue;
+    }
+    const prevEnd = prev.start + prev.duration;
+    if (prevEnd > curr.start) {
+      const trimmed = curr.start - prev.start;
+      if (trimmed < MIN_DUR) {
+        out[out.length - 1] = curr;
+        continue;
+      }
+      prev.duration = Number(trimmed.toFixed(4));
+    }
+    out.push(curr);
+  }
+  return out;
+}
+
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const BLACK_KEY_OFFSETS = new Set([1, 3, 6, 8, 10]);
 

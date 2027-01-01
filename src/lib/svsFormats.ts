@@ -6,6 +6,19 @@ import {
   type SvsNote,
 } from './svsTypes';
 
+export interface ImportedTrack {
+  name: string;
+  notes: SvsNote[];
+  pitchCurve: PitchPoint[];
+  language?: SvsLanguageCode;
+  volume?: number;
+  pan?: number;
+  muted?: boolean;
+  mode?: 'formant' | 'espeak';
+  formantShift?: number;
+  octaveShift?: number;
+}
+
 export interface ImportedProject {
   format: string;
   name: string;
@@ -14,6 +27,7 @@ export interface ImportedProject {
   pitchCurve: PitchPoint[];
   language?: SvsLanguageCode;
   chords?: BackingChord[];
+  tracks?: ImportedTrack[];
 }
 
 export type ExportFormatId =
@@ -164,24 +178,57 @@ export function parseUstx(text: string, filename = 'project.ustx'): ImportedProj
   try {
     const data = JSON.parse(text);
     const bpm = Number(data?.tempos?.[0]?.bpm || data?.bpm || 120);
-    const notes: SvsNote[] = [];
-    const partNotes = data?.voice_parts?.[0]?.notes || data?.notes || [];
-    for (const n of partNotes) {
-      notes.push({
+    const parts = Array.isArray(data?.voice_parts) ? data.voice_parts : [];
+    const importedTracks: ImportedTrack[] = [];
+
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const partOffset = Number(part?.position ?? 0) / UST_TICKS_PER_BEAT;
+      const partNotes: SvsNote[] = [];
+      for (const n of part?.notes || []) {
+        partNotes.push({
+          id: nextNoteId('ustx'),
+          pitch: Math.max(12, Math.min(108, Number(n.tone ?? n.pitch ?? 60))),
+          start: partOffset + Number(n.position ?? 0) / UST_TICKS_PER_BEAT,
+          duration: Math.max(0.125, Number(n.duration ?? 480) / UST_TICKS_PER_BEAT),
+          lyric: String(n.lyric ?? 'la'),
+        });
+      }
+      if (partNotes.length > 0) {
+        importedTracks.push({
+          name: String(part?.name || `Part ${i + 1}`),
+          notes: partNotes,
+          pitchCurve: [],
+          language: detectLanguageFromLyrics(partNotes),
+        });
+      }
+    }
+
+    if (importedTracks.length === 0 && Array.isArray(data?.notes)) {
+      const partNotes: SvsNote[] = data.notes.map((n: Record<string, unknown>) => ({
         id: nextNoteId('ustx'),
-        pitch: Number(n.tone ?? n.pitch ?? 60),
+        pitch: Math.max(12, Math.min(108, Number(n.tone ?? n.pitch ?? 60))),
         start: Number(n.position ?? 0) / UST_TICKS_PER_BEAT,
         duration: Math.max(0.125, Number(n.duration ?? 480) / UST_TICKS_PER_BEAT),
         lyric: String(n.lyric ?? 'la'),
+      }));
+      importedTracks.push({
+        name: data?.name || filename.replace(/\.ustx$/i, ''),
+        notes: partNotes,
+        pitchCurve: [],
+        language: detectLanguageFromLyrics(partNotes),
       });
     }
+
+    const first = importedTracks[0];
     return {
       format: 'OpenUtau (.ustx)',
       name: data?.name || filename.replace(/\.ustx$/i, ''),
       bpm: Math.round(bpm),
-      notes,
-      pitchCurve: [],
-      language: detectLanguageFromLyrics(notes),
+      notes: first?.notes || [],
+      pitchCurve: first?.pitchCurve || [],
+      language: first?.language || 'en',
+      tracks: importedTracks,
     };
   } catch {
     // Parse standard OpenUtau YAML subset
@@ -271,40 +318,51 @@ export function exportUstx(
 export function parseSvp(text: string, filename = 'project.svp'): ImportedProject {
   const data = JSON.parse(text);
   const bpm = Number(data?.time?.tempo?.[0]?.bpm || 120);
-  const notes: SvsNote[] = [];
-  const pitchCurve: PitchPoint[] = [];
-
   const tracks = Array.isArray(data?.tracks) ? data.tracks : [];
-  const firstTrack = tracks.find((t: { mainGroup?: { notes?: unknown[] } }) => t?.mainGroup?.notes?.length) || tracks[0];
-  const rawNotes = firstTrack?.mainGroup?.notes || [];
+  const importedTracks: ImportedTrack[] = [];
 
-  for (const n of rawNotes) {
-    notes.push({
-      id: nextNoteId('svp'),
-      pitch: Number(n.pitch ?? 60),
-      start: Number(n.onset ?? 0) / SVP_BLICKS_PER_BEAT,
-      duration: Math.max(0.125, Number(n.duration ?? SVP_BLICKS_PER_BEAT) / SVP_BLICKS_PER_BEAT),
-      lyric: String(n.lyrics ?? n.lyric ?? 'la'),
-    });
-  }
-
-  const pts = firstTrack?.mainGroup?.parameters?.pitchDelta?.points;
-  if (Array.isArray(pts) && pts.length >= 2) {
-    for (let i = 0; i + 1 < pts.length; i += 2) {
-      pitchCurve.push({
-        beat: Number(pts[i]) / SVP_BLICKS_PER_BEAT,
-        offset: Number(pts[i + 1]) / 100,
+  for (let tIdx = 0; tIdx < tracks.length; tIdx++) {
+    const tr = tracks[tIdx];
+    const rawNotes = tr?.mainGroup?.notes || [];
+    const trackNotes: SvsNote[] = [];
+    for (const n of rawNotes) {
+      trackNotes.push({
+        id: nextNoteId('svp'),
+        pitch: Math.max(12, Math.min(108, Number(n.pitch ?? 60))),
+        start: Number(n.onset ?? 0) / SVP_BLICKS_PER_BEAT,
+        duration: Math.max(0.125, Number(n.duration ?? SVP_BLICKS_PER_BEAT) / SVP_BLICKS_PER_BEAT),
+        lyric: String(n.lyrics ?? n.lyric ?? 'la'),
+      });
+    }
+    const pitchCurve: PitchPoint[] = [];
+    const pts = tr?.mainGroup?.parameters?.pitchDelta?.points;
+    if (Array.isArray(pts) && pts.length >= 2) {
+      for (let i = 0; i + 1 < pts.length; i += 2) {
+        pitchCurve.push({
+          beat: Number(pts[i]) / SVP_BLICKS_PER_BEAT,
+          offset: Number(pts[i + 1]) / 100,
+        });
+      }
+    }
+    if (trackNotes.length > 0) {
+      importedTracks.push({
+        name: String(tr?.name || `Track ${tIdx + 1}`),
+        notes: trackNotes,
+        pitchCurve,
+        language: detectLanguageFromLyrics(trackNotes),
       });
     }
   }
 
+  const first = importedTracks[0];
   return {
     format: 'Synthesizer V (.svp)',
-    name: filename.replace(/\.svp$/i, ''),
+    name: first?.name || filename.replace(/\.svp$/i, ''),
     bpm: Math.round(bpm),
-    notes,
-    pitchCurve,
-    language: detectLanguageFromLyrics(notes),
+    notes: first?.notes || [],
+    pitchCurve: first?.pitchCurve || [],
+    language: first?.language || 'en',
+    tracks: importedTracks,
   };
 }
 
@@ -488,28 +546,45 @@ export function parseVpr(text: string, filename = 'project.vpr'): ImportedProjec
   const data = JSON.parse(text);
   const tempoVal = data?.masterTrack?.tempo?.events?.[0]?.value ?? 12000;
   const bpm = Math.round(Number(tempoVal) / 100);
-  const notes: SvsNote[] = [];
+  const tracks = Array.isArray(data?.tracks) ? data.tracks : [];
+  const importedTracks: ImportedTrack[] = [];
 
-  const part = data?.tracks?.[0]?.parts?.[0];
-  const partPos = Number(part?.pos ?? 0);
-  const rawNotes = Array.isArray(part?.notes) ? part.notes : [];
-  for (const n of rawNotes) {
-    notes.push({
-      id: nextNoteId('vpr'),
-      start: Math.max(0, (Number(n.pos ?? 0) + partPos) / VSQX_TICKS_PER_BEAT),
-      duration: Math.max(0.125, Number(n.duration ?? 480) / VSQX_TICKS_PER_BEAT),
-      pitch: Number(n.number ?? 60),
-      lyric: String(n.lyric ?? 'la'),
-    });
+  for (let tIdx = 0; tIdx < tracks.length; tIdx++) {
+    const tr = tracks[tIdx];
+    const trackNotes: SvsNote[] = [];
+    const parts = Array.isArray(tr?.parts) ? tr.parts : [];
+    for (const part of parts) {
+      const partPos = Number(part?.pos ?? 0);
+      const rawNotes = Array.isArray(part?.notes) ? part.notes : [];
+      for (const n of rawNotes) {
+        trackNotes.push({
+          id: nextNoteId('vpr'),
+          start: Math.max(0, (Number(n.pos ?? 0) + partPos) / VSQX_TICKS_PER_BEAT),
+          duration: Math.max(0.125, Number(n.duration ?? 480) / VSQX_TICKS_PER_BEAT),
+          pitch: Math.max(12, Math.min(108, Number(n.number ?? 60))),
+          lyric: String(n.lyric ?? 'la'),
+        });
+      }
+    }
+    if (trackNotes.length > 0) {
+      importedTracks.push({
+        name: String(tr?.name || `Track ${tIdx + 1}`),
+        notes: trackNotes,
+        pitchCurve: [],
+        language: detectLanguageFromLyrics(trackNotes),
+      });
+    }
   }
 
+  const first = importedTracks[0];
   return {
     format: 'VOCALOID5/6 (.vpr)',
     name: data?.title || filename.replace(/\.vpr$/i, ''),
     bpm,
-    notes,
+    notes: first?.notes || [],
     pitchCurve: [],
-    language: detectLanguageFromLyrics(notes),
+    language: first?.language || 'en',
+    tracks: importedTracks,
   };
 }
 
@@ -774,8 +849,7 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
   pos = 8 + headerLen;
 
   let bpm = 120;
-  const notes: SvsNote[] = [];
-  const pendingLyrics: Array<{ tick: number; text: string }> = [];
+  const importedTracks: ImportedTrack[] = [];
   const decoder = new TextDecoder('utf-8', { fatal: false });
 
   for (let tr = 0; tr < numTracks && pos + 8 <= bytes.length; tr++) {
@@ -790,7 +864,10 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
 
     let tick = 0;
     let runningStatus = 0;
+    let trackName = '';
     const activeNotes = new Map<number, number>();
+    const trackNotes: SvsNote[] = [];
+    const pendingLyrics: Array<{ tick: number; text: string }> = [];
 
     while (pos < chunkEnd) {
       tick += readVlq();
@@ -811,6 +888,9 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
         if (metaType === 0x51 && len === 3) {
           const mpqn = (data[0] << 16) | (data[1] << 8) | data[2];
           if (mpqn > 0) bpm = Math.round(60_000_000 / mpqn);
+        } else if (metaType === 0x03) {
+          const nameTxt = decoder.decode(data).trim();
+          if (nameTxt && !trackName) trackName = nameTxt;
         } else if (metaType === 0x05 || metaType === 0x01) {
           const txt = decoder.decode(data).trim();
           if (txt) pendingLyrics.push({ tick, text: txt });
@@ -830,9 +910,9 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
             if (startTick !== undefined) {
               activeNotes.delete(noteNum);
               const ly = pendingLyrics.find((l) => Math.abs(l.tick - startTick) <= tpq / 8)?.text || 'la';
-              notes.push({
+              trackNotes.push({
                 id: nextNoteId('mid'),
-                pitch: noteNum,
+                pitch: Math.max(12, Math.min(108, noteNum)),
                 start: startTick / tpq,
                 duration: Math.max(0.125, (tick - startTick) / tpq),
                 lyric: ly,
@@ -846,9 +926,9 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
           if (startTick !== undefined) {
             activeNotes.delete(noteNum);
             const ly = pendingLyrics.find((l) => Math.abs(l.tick - startTick) <= tpq / 8)?.text || 'la';
-            notes.push({
+            trackNotes.push({
               id: nextNoteId('mid'),
-              pitch: noteNum,
+              pitch: Math.max(12, Math.min(108, noteNum)),
               start: startTick / tpq,
               duration: Math.max(0.125, (tick - startTick) / tpq),
               lyric: ly,
@@ -862,16 +942,27 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
       }
     }
     pos = chunkEnd;
+
+    if (trackNotes.length > 0) {
+      trackNotes.sort((a, b) => a.start - b.start);
+      importedTracks.push({
+        name: trackName || `${filename.replace(/\.(mid|midi)$/i, '')} #${importedTracks.length + 1}`,
+        notes: trackNotes,
+        pitchCurve: [],
+        language: detectLanguageFromLyrics(trackNotes),
+      });
+    }
   }
 
-  notes.sort((a, b) => a.start - b.start);
+  const first = importedTracks[0];
   return {
     format: 'MIDI (.mid)',
-    name: filename.replace(/\.(mid|midi)$/i, ''),
+    name: first?.name || filename.replace(/\.(mid|midi)$/i, ''),
     bpm,
-    notes,
+    notes: first?.notes || [],
     pitchCurve: [],
-    language: detectLanguageFromLyrics(notes),
+    language: first?.language || 'en',
+    tracks: importedTracks,
   };
 }
 
@@ -900,6 +991,38 @@ export async function importProjectFile(file: File): Promise<ImportedProject> {
     // Auto-detect Synthesizer V / VPR / eSing native JSON
     if (parsed?.tracks?.[0]?.mainGroup?.notes) return parseSvp(text, file.name);
     if (parsed?.tracks?.[0]?.parts?.[0]?.notes) return parseVpr(text, file.name);
+    if (Array.isArray(parsed?.tracks) && parsed.tracks.length > 0) {
+      const importedTracks: ImportedTrack[] = parsed.tracks
+        .filter((tr: { notes?: unknown }) => Array.isArray(tr?.notes))
+        .map((tr: Record<string, unknown>, idx: number) => ({
+          name: String(tr.name || `Track ${idx + 1}`),
+          notes: (tr.notes as Partial<SvsNote>[]).map((n) => ({
+            id: n.id || nextNoteId('es'),
+            pitch: Math.max(12, Math.min(108, Number(n.pitch ?? 60))),
+            start: Number(n.start ?? 0),
+            duration: Math.max(0.125, Number(n.duration ?? 1)),
+            lyric: String(n.lyric ?? 'la'),
+          })),
+          pitchCurve: Array.isArray(tr.pitchCurve) ? (tr.pitchCurve as PitchPoint[]) : [],
+          language: (tr.language as SvsLanguageCode) || parsed.language || 'en',
+          volume: typeof tr.volume === 'number' ? tr.volume : 0.85,
+          pan: typeof tr.pan === 'number' ? tr.pan : 0,
+          muted: Boolean(tr.muted),
+          mode: tr.mode === 'espeak' ? 'espeak' : 'formant',
+          formantShift: typeof tr.formantShift === 'number' ? tr.formantShift : 3.2,
+          octaveShift: typeof tr.octaveShift === 'number' ? tr.octaveShift : 0,
+        }));
+      const first = importedTracks[0];
+      return {
+        format: 'eSing (.esing.json)',
+        name: parsed.name || file.name.replace(/\.json$/i, ''),
+        bpm: Number(parsed.bpm || 112),
+        notes: first?.notes || [],
+        pitchCurve: first?.pitchCurve || [],
+        language: first?.language || parsed.language || 'en',
+        tracks: importedTracks,
+      };
+    }
     if (Array.isArray(parsed?.notes)) {
       return {
         format: 'eSing (.esing.json)',
@@ -907,13 +1030,13 @@ export async function importProjectFile(file: File): Promise<ImportedProject> {
         bpm: Number(parsed.bpm || 112),
         notes: parsed.notes.map((n: Partial<SvsNote>) => ({
           id: n.id || nextNoteId('es'),
-          pitch: Number(n.pitch ?? 60),
+          pitch: Math.max(12, Math.min(108, Number(n.pitch ?? 60))),
           start: Number(n.start ?? 0),
           duration: Math.max(0.125, Number(n.duration ?? 1)),
           lyric: String(n.lyric ?? 'la'),
         })),
         pitchCurve: Array.isArray(parsed.pitchCurve) ? parsed.pitchCurve : [],
-        language: parsed.language || 'vi',
+        language: parsed.language || 'en',
         chords: Array.isArray(parsed.chords) ? parsed.chords : undefined,
       };
     }

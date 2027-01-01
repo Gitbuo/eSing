@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Maximize2, Minus, Plus } from 'lucide-react';
 import { textToIpa } from '../lib/ipaConverter';
 import {
   isBlackKey,
@@ -21,7 +22,7 @@ interface PianoRollProps {
   scale: ScaleId;
   language: SvsLanguageCode;
   tool: PianoRollTool;
-  quantize: number; // 0 = off, 0.25 = 1/16, 0.5 = 1/8, 1 = 1/4
+  quantize: number;
   showPitchCurve: boolean;
   showWaveform: boolean;
   showPitchLane: boolean;
@@ -37,13 +38,17 @@ interface PianoRollProps {
   onUpdatePitchCurve: (curve: PitchPoint[]) => void;
   onPreviewPitch: (pitch: number, lyric?: string) => void;
   onSeekBeat: (beat: number) => void;
-  onDropFile?: (file: File) => void;
+  onExtendBars?: () => void;
+  onDropFiles?: (files: File[]) => void;
 }
 
 const KEY_WIDTH = 62;
-const ROW_HEIGHT = 20;
-const BEAT_WIDTH = 64;
-const LANE_HEIGHT = 82;
+const MIN_BEAT_W = 20;
+const MAX_BEAT_W = 160;
+const MIN_ROW_H = 12;
+const MAX_ROW_H = 36;
+const MIN_LANE_H = 48;
+const MAX_LANE_H = 200;
 const MAX_BEND = 6;
 
 interface DragNoteState {
@@ -85,7 +90,6 @@ function mergePitchStroke(existing: PitchPoint[], stroke: PitchPoint[]): PitchPo
   return thinned;
 }
 
-/** Generate a deterministic realistic vocal waveform silhouette path inside a note box */
 function buildNoteWaveformPath(
   noteId: string,
   x: number,
@@ -101,7 +105,6 @@ function buildNoteWaveformPath(
 
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
-    // Vocal attack swell -> sustained vibrato body -> soft taper release
     const env =
       t < 0.14
         ? Math.pow(t / 0.14, 0.7)
@@ -141,8 +144,13 @@ export function PianoRoll({
   onUpdatePitchCurve,
   onPreviewPitch,
   onSeekBeat,
-  onDropFile,
+  onExtendBars,
+  onDropFiles,
 }: PianoRollProps) {
+  const [beatWidth, setBeatWidth] = useState(64);
+  const [rowHeight, setRowHeight] = useState(20);
+  const [laneHeight, setLaneHeight] = useState(82);
+
   const [drag, setDrag] = useState<DragNoteState | null>(null);
   const [drawGhost, setDrawGhost] = useState<DrawNoteState | null>(null);
   const [isErasing, setIsErasing] = useState(false);
@@ -150,6 +158,8 @@ export function PianoRoll({
   const [laneParam, setLaneParam] = useState<'pitch' | 'air' | 'dynamics'>('pitch');
   const pitchStrokeRef = useRef<PitchPoint[]>([]);
   const pitchOriginRef = useRef<number>(60);
+  const laneResizeRef = useRef<{ startY: number; startH: number } | null>(null);
+
   const [isDragOverFile, setIsDragOverFile] = useState(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
@@ -168,26 +178,26 @@ export function PianoRoll({
     return () => ro.disconnect();
   }, []);
 
-  // Auto-center vertically on the track's melody (or C4) across the full C0-C8 keyboard
+  // Auto-center vertically on the track's melody (or C4) across C0–C8
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const targetMidi =
       notes.length > 0
         ? Math.round(notes.reduce((sum, n) => sum + n.pitch, 0) / notes.length)
-        : 60; // C4
-    const centerY = (MAX_MIDI - targetMidi) * ROW_HEIGHT;
+        : 60;
+    const centerY = (MAX_MIDI - targetMidi) * rowHeight;
     const scrollTarget = Math.max(0, centerY - el.clientHeight * 0.42);
     if (!hasAutoScrolledRef.current || el.scrollTop === 0) {
       el.scrollTop = scrollTarget;
       hasAutoScrolledRef.current = true;
     }
-  }, [notes.length > 0 ? notes[0]?.id : 'empty']);
+  }, [notes.length > 0 ? notes[0]?.id : 'empty', rowHeight]);
 
   const snapStep = quantize > 0 ? quantize : 0.125;
 
-  const visStartBeat = Math.max(0, Math.floor((viewBounds.left - KEY_WIDTH) / BEAT_WIDTH) - 4);
-  const visEndBeat = Math.min(totalBeats, Math.ceil((viewBounds.left + viewBounds.width) / BEAT_WIDTH) + 4);
+  const visStartBeat = Math.max(0, Math.floor((viewBounds.left - KEY_WIDTH) / beatWidth) - 4);
+  const visEndBeat = Math.min(totalBeats, Math.ceil((viewBounds.left + viewBounds.width) / beatWidth) + 4);
 
   const pitches = useMemo(() => {
     const arr: number[] = [];
@@ -195,8 +205,8 @@ export function PianoRoll({
     return arr;
   }, []);
 
-  const gridWidth = totalBeats * BEAT_WIDTH;
-  const gridHeight = pitches.length * ROW_HEIGHT;
+  const gridWidth = totalBeats * beatWidth;
+  const gridHeight = pitches.length * rowHeight;
 
   const activeNotePitch = useMemo(() => {
     if (!activeNoteId) return null;
@@ -218,7 +228,6 @@ export function PianoRoll({
     [notes, visStartBeat, visEndBeat]
   );
 
-  // Continuous VOCALOID-style orange pitch line across visible notes
   const pitchCurvePath = useMemo(() => {
     if (!showPitchCurve || visibleNotes.length === 0) return '';
     const sorted = [...visibleNotes].sort((a, b) => a.start - b.start);
@@ -227,9 +236,9 @@ export function PianoRoll({
     for (let i = 0; i < sorted.length; i++) {
       const note = sorted[i];
       const prev = i > 0 ? sorted[i - 1] : null;
-      const xStart = note.start * BEAT_WIDTH;
-      const xEnd = (note.start + note.duration) * BEAT_WIDTH;
-      const baseY = (MAX_MIDI - note.pitch) * ROW_HEIGHT + ROW_HEIGHT / 2;
+      const xStart = note.start * beatWidth;
+      const xEnd = (note.start + note.duration) * beatWidth;
+      const baseY = (MAX_MIDI - note.pitch) * rowHeight + rowHeight / 2;
 
       const isLegato =
         prev !== null &&
@@ -238,7 +247,7 @@ export function PianoRoll({
       const pts: string[] = [];
       const stepPx = 3;
       for (let x = xStart; x <= xEnd; x += stepPx) {
-        const beat = x / BEAT_WIDTH;
+        const beat = x / beatWidth;
         const progressPx = x - xStart;
         const norm = progressPx / Math.max(1, xEnd - xStart);
 
@@ -246,41 +255,41 @@ export function PianoRoll({
         if (isLegato && prev && legato > 0.02) {
           const glidePx = Math.min((xEnd - xStart) * 0.35, 16 + legato * 28);
           if (progressPx < glidePx) {
-            const prevY = (MAX_MIDI - prev.pitch) * ROW_HEIGHT + ROW_HEIGHT / 2;
+            const prevY = (MAX_MIDI - prev.pitch) * rowHeight + rowHeight / 2;
             const t = progressPx / Math.max(1, glidePx);
             y = prevY + (baseY - prevY) * (t * t * (3 - 2 * t));
           }
         }
 
         const onsetRamp = Math.max(0, Math.min(1, (norm - 0.16) / 0.3));
-        const vibAmp = vibrato * (ROW_HEIGHT * 0.25) * onsetRamp * (note.duration >= 0.7 ? 1 : 0.28);
+        const vibAmp = vibrato * (rowHeight * 0.25) * onsetRamp * (note.duration >= 0.7 ? 1 : 0.28);
         const vibY = Math.sin(progressPx * 0.33) * vibAmp;
         const bendOffset = samplePitchOffset(pitchCurve, beat);
-        const bendY = -bendOffset * ROW_HEIGHT;
+        const bendY = -bendOffset * rowHeight;
 
         pts.push(`${pts.length === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${(y + vibY + bendY).toFixed(1)}`);
       }
       segments.push(pts.join(' '));
     }
     return segments.join(' ');
-  }, [visibleNotes, pitchCurve, vibrato, legato, showPitchCurve]);
+  }, [visibleNotes, pitchCurve, vibrato, legato, showPitchCurve, beatWidth, rowHeight]);
 
   const lanePath = useMemo(() => {
     if (pitchCurve.length === 0) return '';
-    const midY = LANE_HEIGHT / 2;
-    const scaleY = (LANE_HEIGHT * 0.42) / MAX_BEND;
+    const midY = laneHeight / 2;
+    const scaleY = (laneHeight * 0.42) / MAX_BEND;
     const parts: string[] = [];
     for (let i = 0; i < pitchCurve.length; i++) {
       const p = pitchCurve[i];
       if (p.beat < visStartBeat - 2 || p.beat > visEndBeat + 2) continue;
       const prev = i > 0 ? pitchCurve[i - 1] : null;
-      const x = p.beat * BEAT_WIDTH;
+      const x = p.beat * beatWidth;
       const y = midY - p.offset * scaleY;
       const isBreak = !prev || p.beat - prev.beat > 0.75 || parts.length === 0;
       parts.push(`${isBreak ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`);
     }
     return parts.join(' ');
-  }, [pitchCurve, visStartBeat, visEndBeat]);
+  }, [pitchCurve, visStartBeat, visEndBeat, beatWidth, laneHeight]);
 
   const visibleRulerBeats = useMemo(() => {
     const out: number[] = [];
@@ -289,6 +298,52 @@ export function PianoRoll({
     for (let b = start; b <= end; b++) out.push(b);
     return out;
   }, [visStartBeat, visEndBeat, totalBeats]);
+
+  const handleFitView = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const availW = Math.max(240, el.clientWidth - KEY_WIDTH - 24);
+    const availH = Math.max(160, el.clientHeight - 28 - (showPitchLane ? laneHeight : 0));
+
+    if (notes.length === 0) {
+      setBeatWidth(Math.max(MIN_BEAT_W, Math.min(MAX_BEAT_W, Math.floor(availW / Math.min(16, totalBeats)))));
+      setRowHeight(20);
+      el.scrollLeft = 0;
+      el.scrollTop = Math.max(0, (MAX_MIDI - 60) * 20 - availH * 0.45);
+      return;
+    }
+
+    const minStart = Math.min(...notes.map((n) => n.start));
+    const maxEnd = Math.max(...notes.map((n) => n.start + n.duration));
+    const spanBeats = Math.max(4, maxEnd - minStart + 1);
+    const nextBW = Math.max(MIN_BEAT_W, Math.min(MAX_BEAT_W, Math.floor(availW / spanBeats)));
+
+    const minP = Math.min(...notes.map((n) => n.pitch));
+    const maxP = Math.max(...notes.map((n) => n.pitch));
+    const spanP = Math.max(10, maxP - minP + 4);
+    const nextRH = Math.max(MIN_ROW_H, Math.min(MAX_ROW_H, Math.floor(availH / spanP)));
+
+    setBeatWidth(nextBW);
+    setRowHeight(nextRH);
+
+    window.requestAnimationFrame(() => {
+      el.scrollLeft = Math.max(0, minStart * nextBW - 24);
+      const midP = (minP + maxP) / 2;
+      el.scrollTop = Math.max(0, (MAX_MIDI - midP) * nextRH - availH * 0.45);
+    });
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 8 : -8;
+      setBeatWidth((w) => Math.max(MIN_BEAT_W, Math.min(MAX_BEAT_W, w + delta)));
+    } else if (e.altKey) {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 2 : -2;
+      setRowHeight((h) => Math.max(MIN_ROW_H, Math.min(MAX_ROW_H, h + delta)));
+    }
+  };
 
   const getNearestNotePitch = (beat: number, fallback: number) => {
     const active = notes.find((n) => beat >= n.start && beat <= n.start + n.duration);
@@ -305,15 +360,15 @@ export function PianoRoll({
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const beat = Math.max(0, Math.min(totalBeats, x / BEAT_WIDTH));
-    const rowIdx = Math.floor(y / ROW_HEIGHT);
+    const beat = Math.max(0, Math.min(totalBeats, x / beatWidth));
+    const rowIdx = Math.floor(y / rowHeight);
     const rawPitch = Math.max(MIN_MIDI, Math.min(MAX_MIDI, MAX_MIDI - rowIdx));
 
     if (tool === 'pitch') {
       e.currentTarget.setPointerCapture(e.pointerId);
       const origin = getNearestNotePitch(beat, rawPitch);
       pitchOriginRef.current = origin;
-      const exactPitchFloat = MAX_MIDI - y / ROW_HEIGHT + 0.5;
+      const exactPitchFloat = MAX_MIDI - y / rowHeight + 0.5;
       const offset = Math.max(-MAX_BEND, Math.min(MAX_BEND, exactPitchFloat - origin));
       pitchStrokeRef.current = [{ beat, offset }];
       setIsDrawingPitch(true);
@@ -352,8 +407,8 @@ export function PianoRoll({
     const y = Math.max(0, Math.min(gridHeight, e.clientY - rect.top));
 
     if (isDrawingPitch) {
-      const beat = x / BEAT_WIDTH;
-      const exactPitchFloat = MAX_MIDI - y / ROW_HEIGHT + 0.5;
+      const beat = x / beatWidth;
+      const exactPitchFloat = MAX_MIDI - y / rowHeight + 0.5;
       const offset = Math.max(-MAX_BEND, Math.min(MAX_BEND, exactPitchFloat - pitchOriginRef.current));
       pitchStrokeRef.current.push({ beat, offset });
       onUpdatePitchCurve(mergePitchStroke(pitchCurve, pitchStrokeRef.current));
@@ -361,26 +416,36 @@ export function PianoRoll({
     }
 
     if (drawGhost) {
-      const rawBeat = x / BEAT_WIDTH;
+      const rawBeat = x / beatWidth;
+      const nextNote = notes
+        .filter((n) => n.start >= drawGhost.startBeat + 0.01)
+        .sort((a, b) => a.start - b.start)[0];
+      const maxEnd = nextNote ? nextNote.start : totalBeats;
       const snappedEnd = Math.max(
         drawGhost.startBeat + snapStep,
-        Math.min(totalBeats, Math.ceil(rawBeat / snapStep) * snapStep)
+        Math.min(maxEnd, Math.ceil(rawBeat / snapStep) * snapStep)
       );
-      setDrawGhost({ ...drawGhost, endBeat: snappedEnd });
+      setDrawGhost({ ...drawGhost, endBeat: Math.min(totalBeats, snappedEnd) });
       return;
     }
 
     if (drag) {
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
-      const beatDelta = Math.round(dx / (BEAT_WIDTH * snapStep)) * snapStep;
+      const beatDelta = Math.round(dx / (beatWidth * snapStep)) * snapStep;
       if (drag.mode === 'move') {
-        const pitchDelta = -Math.round(dy / ROW_HEIGHT);
+        const pitchDelta = -Math.round(dy / rowHeight);
         const nextStart = Math.max(0, Math.min(totalBeats - drag.originDuration, drag.originStart + beatDelta));
         const rawPitch = Math.max(MIN_MIDI, Math.min(MAX_MIDI, drag.originPitch + pitchDelta));
         onUpdateNote(drag.noteId, { start: nextStart, pitch: snapMidiToScale(rawPitch, scale) });
       } else {
-        const nextDur = Math.max(snapStep, Math.min(totalBeats - drag.originStart, drag.originDuration + beatDelta));
+        const nextNeighbor = notes
+          .filter((n) => n.id !== drag.noteId && n.start >= drag.originStart + 0.01)
+          .sort((a, b) => a.start - b.start)[0];
+        const maxDur = nextNeighbor
+          ? Math.max(snapStep, nextNeighbor.start - drag.originStart)
+          : totalBeats - drag.originStart;
+        const nextDur = Math.max(snapStep, Math.min(maxDur, drag.originDuration + beatDelta));
         onUpdateNote(drag.noteId, { duration: nextDur });
       }
     }
@@ -411,8 +476,8 @@ export function PianoRoll({
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const rect = e.currentTarget.getBoundingClientRect();
-    const beat = Math.max(0, Math.min(totalBeats, (e.clientX - rect.left) / BEAT_WIDTH));
-    const normY = 1 - Math.max(0, Math.min(1, (e.clientY - rect.top) / LANE_HEIGHT));
+    const beat = Math.max(0, Math.min(totalBeats, (e.clientX - rect.left) / beatWidth));
+    const normY = 1 - Math.max(0, Math.min(1, (e.clientY - rect.top) / laneHeight));
     const offset = (normY * 2 - 1) * MAX_BEND;
     pitchStrokeRef.current = [{ beat, offset }];
     setIsDrawingPitch(true);
@@ -422,8 +487,8 @@ export function PianoRoll({
   const handleLanePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isDrawingPitch) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const beat = Math.max(0, Math.min(totalBeats, (e.clientX - rect.left) / BEAT_WIDTH));
-    const normY = 1 - Math.max(0, Math.min(1, (e.clientY - rect.top) / LANE_HEIGHT));
+    const beat = Math.max(0, Math.min(totalBeats, (e.clientX - rect.left) / beatWidth));
+    const normY = 1 - Math.max(0, Math.min(1, (e.clientY - rect.top) / laneHeight));
     const offset = (normY * 2 - 1) * MAX_BEND;
     pitchStrokeRef.current.push({ beat, offset });
     onUpdatePitchCurve(mergePitchStroke(pitchCurve, pitchStrokeRef.current));
@@ -467,7 +532,30 @@ export function PianoRoll({
     setEditingNoteId(null);
   };
 
-  const totalHeight = 20 + gridHeight + (showPitchLane ? LANE_HEIGHT : 0);
+  const startLaneResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    laneResizeRef.current = { startY: e.clientY, startH: laneHeight };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const moveLaneResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!laneResizeRef.current) return;
+    const next = laneResizeRef.current.startH + (laneResizeRef.current.startY - e.clientY);
+    setLaneHeight(Math.max(MIN_LANE_H, Math.min(MAX_LANE_H, next)));
+  };
+
+  const endLaneResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!laneResizeRef.current) return;
+    laneResizeRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore release errors
+    }
+  };
+
+  const totalHeight = 20 + gridHeight + (showPitchLane ? laneHeight + 6 : 0);
 
   return (
     <div
@@ -482,20 +570,21 @@ export function PianoRoll({
       onDrop={(e) => {
         e.preventDefault();
         setIsDragOverFile(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file && onDropFile) onDropFile(file);
+        const files = Array.from(e.dataTransfer.files || []);
+        if (files.length > 0 && onDropFiles) onDropFiles(files);
       }}
     >
       {isDragOverFile && (
         <div className="pointer-events-none absolute inset-0 z-50 bg-[#0D3B56]/80 flex items-center justify-center">
           <div className="border border-[#38BDF8] bg-[#141414] px-5 py-2.5 text-xs font-semibold text-white">
-            Drop .ust / .ustx / .svp / .vsqx / .vpr / .musicxml / .mid file
+            Drop one or more .ust / .ustx / .svp / .vsqx / .vpr / .musicxml / .mid files
           </div>
         </div>
       )}
 
       <div
         ref={scrollContainerRef}
+        onWheel={handleWheel}
         onScroll={(e) => {
           const el = e.currentTarget;
           setViewBounds({ left: el.scrollLeft, width: el.clientWidth || 1200 });
@@ -513,11 +602,11 @@ export function PianoRoll({
             C0–C8
           </div>
 
-          {/* Authentic Sky-Blue VOCALOID5/6 Measure Ruler (window-culled for 1-hour tracks) */}
+          {/* Sky-Blue Measure Ruler */}
           <div
             onClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
-              onSeekBeat(Math.max(0, Math.min(totalBeats, (e.clientX - rect.left) / BEAT_WIDTH)));
+              onSeekBeat(Math.max(0, Math.min(totalBeats, (e.clientX - rect.left) / beatWidth)));
             }}
             className="sticky top-0 z-20 cursor-pointer bg-[#6DA4CC] border-b border-[#141414]"
             style={{
@@ -537,7 +626,7 @@ export function PianoRoll({
                       ? 'border-l border-[#2D4F69] text-[#0F2433] font-bold'
                       : 'border-l border-[#558CB5] text-[#1A3D57]/70'
                   }`}
-                  style={{ left: beat * BEAT_WIDTH, width: BEAT_WIDTH }}
+                  style={{ left: beat * beatWidth, width: beatWidth }}
                 >
                   {isBar ? beat / 4 + 1 : ''}
                 </div>
@@ -545,13 +634,13 @@ export function PianoRoll({
             })}
             <div
               className="pointer-events-none absolute top-0 bottom-0 w-[1px] bg-white"
-              style={{ transform: `translateX(${playheadBeat * BEAT_WIDTH}px)` }}
+              style={{ transform: `translateX(${playheadBeat * beatWidth}px)` }}
             >
               <div className="w-2 h-2 -ml-[3.5px] bg-white rotate-45 -mt-1" />
             </div>
           </div>
 
-          {/* Authentic White & Black Piano Keyboard (Screenshots 1-4) */}
+          {/* Piano Keyboard (C0–C8) */}
           <div
             className="sticky left-0 z-20 bg-[#181818] border-r border-[#111111]"
             style={{ width: KEY_WIDTH, height: gridHeight }}
@@ -567,14 +656,14 @@ export function PianoRoll({
                   onPointerEnter={() => setHoveredKey(midi)}
                   onPointerLeave={() => setHoveredKey(null)}
                   onClick={() => onPreviewPitch(midi, 'la')}
-                  className={`relative w-full border-b border-[#5A5A5A] flex items-center justify-end pr-1.5 text-[10px] font-mono transition-colors cursor-pointer ${
+                  className={`relative w-full border-b border-[#5A5A5A] flex items-center justify-end pr-1.5 text-[9px] font-mono transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-[#29B6F6] text-black font-bold'
                       : black
                         ? 'bg-[#EFEFEF] text-[#333333]'
                         : 'bg-[#F3F3F3] text-[#222222] hover:bg-[#DCEEFB]'
                   }`}
-                  style={{ height: ROW_HEIGHT }}
+                  style={{ height: rowHeight }}
                 >
                   {black && (
                     <span
@@ -589,7 +678,7 @@ export function PianoRoll({
             })}
           </div>
 
-          {/* Matte Charcoal Piano Roll Grid */}
+          {/* Piano Roll Grid */}
           <div
             onPointerDown={handleGridPointerDown}
             onPointerMove={handleGridPointerMove}
@@ -610,7 +699,6 @@ export function PianoRoll({
               height: gridHeight,
             }}
           >
-            {/* Horizontal key rows */}
             {pitches.map((midi, idx) => {
               const black = isBlackKey(midi);
               const isC = midi % 12 === 0;
@@ -620,20 +708,18 @@ export function PianoRoll({
                   className={`pointer-events-none absolute left-0 right-0 border-b ${
                     isC ? 'border-[#4D5258]' : 'border-[#383838]'
                   } ${black ? 'bg-[#242424]' : 'bg-[#2E2E2E]'}`}
-                  style={{ top: idx * ROW_HEIGHT, height: ROW_HEIGHT }}
+                  style={{ top: idx * rowHeight, height: rowHeight }}
                 />
               );
             })}
 
-            {/* Vertical bar/beat/half-beat lines via zero-DOM CSS gradients */}
             <div
               className="pointer-events-none absolute inset-0"
               style={{
-                backgroundImage: `repeating-linear-gradient(to right, #545A62 0px, #545A62 1px, transparent 1px, transparent ${BEAT_WIDTH * 4}px), repeating-linear-gradient(to right, #3B3B3B 0px, #3B3B3B 1px, transparent 1px, transparent ${BEAT_WIDTH}px), repeating-linear-gradient(to right, #313131 0px, #313131 1px, transparent 1px, transparent ${BEAT_WIDTH / 2}px)`,
+                backgroundImage: `repeating-linear-gradient(to right, #545A62 0px, #545A62 1px, transparent 1px, transparent ${beatWidth * 4}px), repeating-linear-gradient(to right, #3B3B3B 0px, #3B3B3B 1px, transparent 1px, transparent ${beatWidth}px), repeating-linear-gradient(to right, #313131 0px, #313131 1px, transparent 1px, transparent ${beatWidth / 2}px)`,
               }}
             />
 
-            {/* Cyan Vocal Waveform Envelope Overlay inside visible notes */}
             {showWaveform && visibleNotes.length > 0 && (
               <svg
                 className="pointer-events-none absolute inset-0 z-[5] overflow-visible"
@@ -641,13 +727,13 @@ export function PianoRoll({
                 height={gridHeight}
               >
                 {visibleNotes.map((note) => {
-                  const x = note.start * BEAT_WIDTH;
-                  const w = Math.max(16, note.duration * BEAT_WIDTH);
-                  const yCenter = (MAX_MIDI - note.pitch) * ROW_HEIGHT + ROW_HEIGHT / 2;
+                  const x = note.start * beatWidth;
+                  const w = Math.max(16, note.duration * beatWidth);
+                  const yCenter = (MAX_MIDI - note.pitch) * rowHeight + rowHeight / 2;
                   return (
                     <path
                       key={note.id}
-                      d={buildNoteWaveformPath(note.id, x, yCenter, w, ROW_HEIGHT)}
+                      d={buildNoteWaveformPath(note.id, x, yCenter, w, rowHeight)}
                       fill="#23B2E8"
                       fillOpacity={0.68}
                     />
@@ -656,24 +742,22 @@ export function PianoRoll({
               </svg>
             )}
 
-            {/* Draw Ghost */}
             {drawGhost && (
               <div
                 className="pointer-events-none absolute z-20 border border-dashed border-[#7DD3FC] bg-[#2395D8]/45"
                 style={{
-                  left: drawGhost.startBeat * BEAT_WIDTH,
-                  top: (MAX_MIDI - drawGhost.pitch) * ROW_HEIGHT + 1,
-                  width: Math.max(18, (drawGhost.endBeat - drawGhost.startBeat) * BEAT_WIDTH),
-                  height: ROW_HEIGHT - 2,
+                  left: drawGhost.startBeat * beatWidth,
+                  top: (MAX_MIDI - drawGhost.pitch) * rowHeight + 1,
+                  width: Math.max(18, (drawGhost.endBeat - drawGhost.startBeat) * beatWidth),
+                  height: rowHeight - 2,
                 }}
               />
             )}
 
-            {/* Steel-Blue Note Bars (window-culled for 1-hour tracks) */}
             {visibleNotes.map((note) => {
-              const x = note.start * BEAT_WIDTH;
-              const w = Math.max(18, note.duration * BEAT_WIDTH - 1);
-              const y = (MAX_MIDI - note.pitch) * ROW_HEIGHT + 1;
+              const x = note.start * beatWidth;
+              const w = Math.max(18, note.duration * beatWidth - 1);
+              const y = (MAX_MIDI - note.pitch) * rowHeight + 1;
               const isSelected = selectedNoteId === note.id;
               const isActive = activeNoteId === note.id;
               const isEditing = editingNoteId === note.id;
@@ -699,9 +783,8 @@ export function PianoRoll({
                   className={`absolute z-10 ${
                     tool === 'pitch' ? 'pointer-events-none' : 'cursor-grab active:cursor-grabbing'
                   }`}
-                  style={{ left: x, top: y, width: w, height: ROW_HEIGHT - 2 }}
+                  style={{ left: x, top: y, width: w, height: Math.max(10, rowHeight - 2) }}
                 >
-                  {/* Main note block */}
                   <div
                     className={`relative w-full h-full flex items-center px-1.5 overflow-hidden border ${
                       showWaveform
@@ -727,12 +810,14 @@ export function PianoRoll({
                           if (e.key === 'Escape') setEditingNoteId(null);
                         }}
                         onPointerDown={(e) => e.stopPropagation()}
-                        className="w-full h-[16px] px-1 text-[10px] bg-[#111111] text-white outline-none"
+                        className="w-full h-[14px] px-1 text-[10px] bg-[#111111] text-white outline-none"
                       />
                     ) : (
-                      <span className="font-mono text-[9px] text-[#DCEEF9]/90 truncate pointer-events-none">
-                        {ipa}
-                      </span>
+                      rowHeight >= 15 && (
+                        <span className="font-mono text-[9px] text-[#DCEEF9]/90 truncate pointer-events-none">
+                          {ipa}
+                        </span>
+                      )
                     )}
 
                     {tool !== 'pitch' && tool !== 'erase' && (
@@ -743,9 +828,11 @@ export function PianoRoll({
                     )}
                   </div>
 
-                  {/* Crisp white lyric directly UNDERNEATH the note bar (Screenshots 1 & 3) */}
                   {!isEditing && (
-                    <span className="pointer-events-none absolute left-0.5 top-[19px] text-[10px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] whitespace-nowrap">
+                    <span
+                      className="pointer-events-none absolute left-0.5 text-[10px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] whitespace-nowrap"
+                      style={{ top: rowHeight - 1 }}
+                    >
                       {note.lyric}
                     </span>
                   )}
@@ -753,7 +840,6 @@ export function PianoRoll({
               );
             })}
 
-            {/* Signature VOCALOID Orange Pitch Curve (Screenshots 1, 2, 3) */}
             {pitchCurvePath && (
               <svg
                 className="pointer-events-none absolute inset-0 z-20 overflow-visible"
@@ -771,19 +857,30 @@ export function PianoRoll({
               </svg>
             )}
 
-            {/* White Vertical Playhead */}
             <div
               className="pointer-events-none absolute top-0 bottom-0 z-30 w-[1px] bg-white"
-              style={{ transform: `translateX(${playheadBeat * BEAT_WIDTH}px)` }}
+              style={{ transform: `translateX(${playheadBeat * beatWidth}px)` }}
             />
           </div>
 
-          {/* Bottom Parameter Lane (Screenshot 4 style!) */}
+          {/* Resizable Bottom Parameter Lane */}
           {showPitchLane && (
             <>
               <div
-                className="sticky left-0 z-20 bg-[#252525] border-t border-r border-[#111111] p-1.5 flex flex-col justify-between"
-                style={{ width: KEY_WIDTH, height: LANE_HEIGHT }}
+                onPointerDown={startLaneResize}
+                onPointerMove={moveLaneResize}
+                onPointerUp={endLaneResize}
+                onPointerCancel={endLaneResize}
+                className="sticky left-0 z-30 bg-[#1B1B1B] hover:bg-[#24323D] border-t border-b border-[#0C0C0C] h-[6px] cursor-row-resize flex items-center justify-center"
+                style={{ width: KEY_WIDTH + gridWidth }}
+                title="Drag up/down to resize parameter lane"
+              >
+                <div className="sticky left-1/2 w-10 h-[2px] bg-[#4A4A4A] rounded-full" />
+              </div>
+
+              <div
+                className="sticky left-0 z-20 bg-[#252525] border-r border-[#111111] p-1.5 flex flex-col justify-between"
+                style={{ width: KEY_WIDTH, height: laneHeight }}
               >
                 <select
                   value={laneParam}
@@ -805,12 +902,12 @@ export function PianoRoll({
               <div
                 onPointerDown={handleLanePointerDown}
                 onPointerMove={handleLanePointerMove}
-                className="relative bg-[#141414] border-t border-[#444444] cursor-crosshair"
+                className="relative bg-[#141414] cursor-crosshair"
                 style={{
                   marginLeft: KEY_WIDTH,
-                  marginTop: -LANE_HEIGHT,
+                  marginTop: -laneHeight,
                   width: gridWidth,
-                  height: LANE_HEIGHT,
+                  height: laneHeight,
                 }}
                 title="Drag to draw Pitch Bend automation"
               >
@@ -818,10 +915,10 @@ export function PianoRoll({
                 <div
                   className="pointer-events-none absolute inset-0"
                   style={{
-                    backgroundImage: `repeating-linear-gradient(to right, #333333 0px, #333333 1px, transparent 1px, transparent ${BEAT_WIDTH * 4}px), repeating-linear-gradient(to right, #202020 0px, #202020 1px, transparent 1px, transparent ${BEAT_WIDTH}px)`,
+                    backgroundImage: `repeating-linear-gradient(to right, #333333 0px, #333333 1px, transparent 1px, transparent ${beatWidth * 4}px), repeating-linear-gradient(to right, #202020 0px, #202020 1px, transparent 1px, transparent ${beatWidth}px)`,
                   }}
                 />
-                <svg className="pointer-events-none absolute inset-0" width={gridWidth} height={LANE_HEIGHT}>
+                <svg className="pointer-events-none absolute inset-0" width={gridWidth} height={laneHeight}>
                   {lanePath && (
                     <path
                       d={lanePath}
@@ -833,11 +930,95 @@ export function PianoRoll({
                 </svg>
                 <div
                   className="pointer-events-none absolute top-0 bottom-0 w-[1px] bg-white"
-                  style={{ transform: `translateX(${playheadBeat * BEAT_WIDTH}px)` }}
+                  style={{ transform: `translateX(${playheadBeat * beatWidth}px)` }}
                 />
               </div>
             </>
           )}
+        </div>
+      </div>
+
+      {/* Bottom Zoom & Extend Status Bar (VOCALOID / OpenUtau style) */}
+      <div className="h-6 shrink-0 bg-[#1D1D1D] border-t border-[#0E0E0E] px-2.5 flex items-center justify-between gap-3 text-[9px] font-mono text-[#9CA3AF]">
+        <div className="flex items-center gap-2">
+          <span>{notes.length} notes</span>
+          <span className="text-[#404040]">|</span>
+          <span>Ctrl+Wheel: H-Zoom · Alt+Wheel: V-Zoom</span>
+          {onExtendBars && (
+            <button
+              type="button"
+              onClick={onExtendBars}
+              className="ml-1 px-1.5 h-4 bg-[#262626] hover:bg-[#333333] border border-[#3E3E3E] rounded-[2px] text-[#29B6F6]"
+              title="Extend timeline by +4 bars"
+            >
+              +4 bars
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          {/* Vertical zoom */}
+          <div className="flex items-center gap-1" title="Vertical zoom (pitch height)">
+            <span className="text-[#6B7280]">V</span>
+            <button
+              type="button"
+              onClick={() => setRowHeight((h) => Math.max(MIN_ROW_H, h - 2))}
+              className="w-4 h-4 rounded-[2px] bg-[#262626] hover:bg-[#383838] inline-flex items-center justify-center"
+              aria-label="Zoom out vertically"
+            >
+              <Minus className="w-2.5 h-2.5" />
+            </button>
+            <span className="w-6 text-center tabular-nums">{rowHeight}</span>
+            <button
+              type="button"
+              onClick={() => setRowHeight((h) => Math.min(MAX_ROW_H, h + 2))}
+              className="w-4 h-4 rounded-[2px] bg-[#262626] hover:bg-[#383838] inline-flex items-center justify-center"
+              aria-label="Zoom in vertically"
+            >
+              <Plus className="w-2.5 h-2.5" />
+            </button>
+          </div>
+
+          {/* Horizontal zoom */}
+          <div className="flex items-center gap-1" title="Horizontal zoom (time width)">
+            <span className="text-[#6B7280]">H</span>
+            <button
+              type="button"
+              onClick={() => setBeatWidth((w) => Math.max(MIN_BEAT_W, w - 10))}
+              className="w-4 h-4 rounded-[2px] bg-[#262626] hover:bg-[#383838] inline-flex items-center justify-center"
+              aria-label="Zoom out horizontally"
+            >
+              <Minus className="w-2.5 h-2.5" />
+            </button>
+            <input
+              type="range"
+              min={MIN_BEAT_W}
+              max={MAX_BEAT_W}
+              step={2}
+              value={beatWidth}
+              onChange={(e) => setBeatWidth(Number(e.target.value))}
+              className="v-slider w-16"
+              aria-label="Horizontal zoom slider"
+            />
+            <button
+              type="button"
+              onClick={() => setBeatWidth((w) => Math.min(MAX_BEAT_W, w + 10))}
+              className="w-4 h-4 rounded-[2px] bg-[#262626] hover:bg-[#383838] inline-flex items-center justify-center"
+              aria-label="Zoom in horizontally"
+            >
+              <Plus className="w-2.5 h-2.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleFitView}
+            className="h-4 px-1.5 bg-[#2A2A2A] hover:bg-[#1D72A8] border border-[#3E3E3E] hover:border-[#4AB3F4] text-[#E5E7EB] rounded-[2px] inline-flex items-center gap-1"
+            title="Fit all notes on screen"
+          >
+            <Maximize2 className="w-2.5 h-2.5" />
+            Fit
+          </button>
         </div>
       </div>
     </div>

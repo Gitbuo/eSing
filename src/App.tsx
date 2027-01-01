@@ -41,6 +41,7 @@ import {
   getMaxBeatsUnderOneHour,
   LANGUAGE_OPTIONS,
   nextNoteId,
+  resolveNoteOverlaps,
   SCALE_LABELS,
   snapMidiToScale,
   SONG_PRESETS,
@@ -159,6 +160,9 @@ export default function App() {
   );
   const [arrangerCollapsed, setArrangerCollapsed] = useState(false);
   const [showMixer, setShowMixer] = useState(true);
+  const [mixerHeight, setMixerHeight] = useState(() =>
+    typeof window !== 'undefined' && window.innerHeight < 720 ? 102 : 120
+  );
   const [showInspector, setShowInspector] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -198,6 +202,7 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   const inspectorResizeRef = useRef<{ startX: number; startW: number } | null>(null);
+  const mixerResizeRef = useRef<{ startY: number; startH: number } | null>(null);
   selectedIdRef.current = selectedNoteId;
 
   const activeTrack = tracks.find((t) => t.id === activeTrackId) || tracks[0];
@@ -414,28 +419,89 @@ export default function App() {
     flashToast('Created new project.');
   };
 
-  const handleImportFile = async (file: File) => {
+  const handleImportFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    handleStop();
     try {
-      handleStop();
-      const proj = await importProjectFile(file);
-      const nextBpm = Math.max(60, Math.min(200, proj.bpm || 120));
-      const maxBeats = getMaxBeatsUnderOneHour(nextBpm);
-      const maxEnd =
-        proj.notes.length > 0 ? Math.max(...proj.notes.map((n) => n.start + n.duration)) : 16;
-      const nextBeats = Math.max(16, Math.min(maxBeats, Math.ceil(maxEnd / 4) * 4));
-      updateActiveTrack({
-        name: proj.name,
-        notes: proj.notes.filter((n) => n.start < maxBeats),
-        lyricsText: proj.notes.map((n) => n.lyric).join(' '),
-        language: proj.language || activeTrack.language,
-        pitchCurve: proj.pitchCurve || [],
-      });
+      const incomingTracks: SvsTrack[] = [];
+      let importedBpm = params.bpm;
+      let maxBeatsNeeded = params.totalBeats;
+      let totalNotesCount = 0;
+
+      for (const file of files) {
+        const proj = await importProjectFile(file);
+        const nextBpm = Math.max(60, Math.min(200, proj.bpm || importedBpm));
+        importedBpm = nextBpm;
+        const maxBeats = getMaxBeatsUnderOneHour(nextBpm);
+
+        const rawTracks =
+          proj.tracks && proj.tracks.length > 0
+            ? proj.tracks
+            : [
+                {
+                  name: proj.name,
+                  notes: proj.notes,
+                  pitchCurve: proj.pitchCurve || [],
+                  language: proj.language || activeTrack.language,
+                },
+              ];
+
+        for (const rt of rawTracks) {
+          const validNotes = resolveNoteOverlaps(rt.notes.filter((n) => n.start < maxBeats));
+          if (validNotes.length === 0 && rawTracks.length > 1) continue;
+          const endBeat =
+            validNotes.length > 0
+              ? Math.max(...validNotes.map((n) => n.start + n.duration))
+              : 16;
+          maxBeatsNeeded = Math.max(
+            maxBeatsNeeded,
+            Math.min(maxBeats, Math.ceil(endBeat / 4) * 4)
+          );
+          totalNotesCount += validNotes.length;
+          const colorIdx = (tracks.length + incomingTracks.length) % TRACK_COLORS.length;
+          incomingTracks.push({
+            id: nextNoteId('trk'),
+            name: rt.name || file.name,
+            color: TRACK_COLORS[colorIdx],
+            notes: validNotes,
+            pitchCurve: rt.pitchCurve || [],
+            lyricsText: validNotes.map((n) => n.lyric).join(' '),
+            muted: Boolean(rt.muted),
+            solo: false,
+            volume: rt.volume ?? 0.85,
+            pan: rt.pan ?? 0,
+            language: rt.language || activeTrack.language,
+            mode: rt.mode === 'espeak' ? 'espeak' : 'formant',
+            formantShift: rt.formantShift ?? 3.2,
+            octaveShift: rt.octaveShift ?? 0,
+            styleId: 'bright-air',
+          });
+        }
+      }
+
+      if (incomingTracks.length === 0) {
+        flashToast('No notes found in selected file(s).');
+        return;
+      }
+
+      const maxAllowed = getMaxBeatsUnderOneHour(importedBpm);
       setParams((prev) => ({
         ...prev,
-        bpm: nextBpm,
-        totalBeats: Math.max(Math.min(prev.totalBeats, maxBeats), nextBeats),
+        bpm: importedBpm,
+        totalBeats: Math.max(16, Math.min(maxAllowed, maxBeatsNeeded)),
       }));
-      flashToast(`Imported ${proj.format} (${proj.notes.length} notes) to "${activeTrack.name}".`);
+
+      // If single empty track exists, replace it cleanly; otherwise append all imported tracks
+      if (tracks.length === 1 && tracks[0].notes.length === 0) {
+        setTracks(incomingTracks);
+      } else {
+        setTracks((prev) => [...prev, ...incomingTracks]);
+      }
+      setActiveTrackId(incomingTracks[0].id);
+      setSelectedNoteId(null);
+      flashToast(
+        `Imported ${incomingTracks.length} ${incomingTracks.length === 1 ? 'track' : 'tracks'} (${totalNotesCount} notes).`
+      );
     } catch (err) {
       flashToast(err instanceof Error ? err.message : 'Failed to read project file.');
     }
@@ -528,6 +594,28 @@ export default function App() {
     }
   };
 
+  const startMixerResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    mixerResizeRef.current = { startY: e.clientY, startH: mixerHeight };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const moveMixerResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!mixerResizeRef.current) return;
+    const next = mixerResizeRef.current.startH + (mixerResizeRef.current.startY - e.clientY);
+    setMixerHeight(Math.max(82, Math.min(210, next)));
+  };
+
+  const endMixerResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!mixerResizeRef.current) return;
+    mixerResizeRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore release errors
+    }
+  };
+
   const toolButtonClass = (active: boolean, activeColor = 'bg-[#1D72A8] border-[#4AB3F4] text-white') =>
     `h-6 w-7 inline-flex items-center justify-center rounded-[2px] border transition-colors ${
       active ? activeColor : 'bg-[#1F1F1F] border-[#404040] text-[#B8B8B8] hover:text-white hover:bg-[#333333]'
@@ -538,11 +626,12 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept=".ust,.ustx,.svp,.vsqx,.vsq,.vpr,.musicxml,.xml,.mid,.midi,.json"
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) handleImportFile(f);
+          const files = Array.from(e.target.files || []);
+          if (files.length > 0) handleImportFiles(files);
           e.target.value = '';
         }}
       />
@@ -887,14 +976,16 @@ export default function App() {
               onSelectNote={setSelectedNoteId}
               onCreateNote={(pitch, start, duration) => {
                 const n: SvsNote = { id: nextNoteId('n'), pitch, start, duration, lyric: 'la' };
-                updateActiveTrack({ notes: [...activeTrack.notes, n] });
+                updateActiveTrack({ notes: resolveNoteOverlaps([...activeTrack.notes, n], n.id) });
                 setSelectedNoteId(n.id);
               }}
-              onUpdateNote={(id, patch) =>
+              onUpdateNote={(id, patch) => {
+                const mapped = activeTrack.notes.map((n) => (n.id === id ? { ...n, ...patch } : n));
+                const shouldResolve = patch.start !== undefined || patch.duration !== undefined;
                 updateActiveTrack({
-                  notes: activeTrack.notes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
-                })
-              }
+                  notes: shouldResolve ? resolveNoteOverlaps(mapped, id) : mapped,
+                });
+              }}
               onDeleteNote={(id) => {
                 updateActiveTrack({ notes: activeTrack.notes.filter((n) => n.id !== id) });
                 if (selectedNoteId === id) setSelectedNoteId(null);
@@ -906,7 +997,13 @@ export default function App() {
                 svsAudioEngine.previewNote(pitch, lyric || 'la', activeParams)
               }
               onSeekBeat={(b) => setPlayheadBeat(b)}
-              onDropFile={handleImportFile}
+              onExtendBars={() =>
+                setParams((p) => ({
+                  ...p,
+                  totalBeats: Math.min(getMaxBeatsUnderOneHour(p.bpm), p.totalBeats + 16),
+                }))
+              }
+              onDropFiles={handleImportFiles}
             />
           ) : editorTab === 'voice' ? (
             <div className="flex-1 bg-[#222222] p-6 overflow-y-auto v-scroll">
@@ -1070,21 +1167,34 @@ export default function App() {
         )}
       </div>
 
-      {/* Bottom Dock: OpenUtau-aligned Track Mixer Console (no Harmony / Chord Pad) */}
+      {/* Bottom Dock: Resizable OpenUtau-aligned Track Mixer Console */}
       {showMixer && (
-        <MixerConsole
-          tracks={tracks}
-          activeTrackId={activeTrack.id}
-          masterVolume={params.volume}
-          isPlaying={isPlaying}
-          onSelectTrack={(id) => {
-            setActiveTrackId(id);
-            setSelectedNoteId(null);
-          }}
-          onUpdateTrack={updateTrack}
-          onToggleSolo={handleToggleSolo}
-          onMasterVolumeChange={(v) => setParams((p) => ({ ...p, volume: v }))}
-        />
+        <>
+          <div
+            onPointerDown={startMixerResize}
+            onPointerMove={moveMixerResize}
+            onPointerUp={endMixerResize}
+            onPointerCancel={endMixerResize}
+            className="h-[6px] shrink-0 bg-[#1B1B1B] hover:bg-[#24323D] border-t border-[#0E0E0E] flex items-center justify-center cursor-row-resize group"
+            title="Drag up/down to resize Mixer Console"
+          >
+            <div className="w-10 h-[2px] rounded-full bg-[#404040] group-hover:bg-[#2395D8]" />
+          </div>
+          <MixerConsole
+            tracks={tracks}
+            activeTrackId={activeTrack.id}
+            masterVolume={params.volume}
+            isPlaying={isPlaying}
+            height={mixerHeight}
+            onSelectTrack={(id) => {
+              setActiveTrackId(id);
+              setSelectedNoteId(null);
+            }}
+            onUpdateTrack={updateTrack}
+            onToggleSolo={handleToggleSolo}
+            onMasterVolumeChange={(v) => setParams((p) => ({ ...p, volume: v }))}
+          />
+        </>
       )}
     </div>
   );
