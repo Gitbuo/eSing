@@ -19,6 +19,8 @@ interface PianoRollProps {
   notes: SvsNote[];
   pitchCurve: PitchPoint[];
   totalBeats: number;
+  beatsPerBar?: number;
+  isPlaying?: boolean;
   scale: ScaleId;
   language: SvsLanguageCode;
   tool: PianoRollTool;
@@ -125,6 +127,8 @@ export function PianoRoll({
   notes,
   pitchCurve,
   totalBeats,
+  beatsPerBar = 4,
+  isPlaying = false,
   scale,
   language,
   tool,
@@ -147,9 +151,11 @@ export function PianoRoll({
   onExtendBars,
   onDropFiles,
 }: PianoRollProps) {
+  const safeBpb = Math.max(1, beatsPerBar);
   const [beatWidth, setBeatWidth] = useState(64);
   const [rowHeight, setRowHeight] = useState(20);
   const [laneHeight, setLaneHeight] = useState(82);
+  const [followPlayhead, setFollowPlayhead] = useState(true);
 
   const [drag, setDrag] = useState<DragNoteState | null>(null);
   const [drawGhost, setDrawGhost] = useState<DrawNoteState | null>(null);
@@ -193,6 +199,18 @@ export function PianoRoll({
       hasAutoScrolledRef.current = true;
     }
   }, [notes.length > 0 ? notes[0]?.id : 'empty', rowHeight]);
+
+  // Keep the playhead smoothly in view during playback
+  useEffect(() => {
+    if (!isPlaying || !followPlayhead) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const playheadX = playheadBeat * beatWidth;
+    const visibleW = Math.max(120, el.clientWidth - KEY_WIDTH);
+    if (playheadX < el.scrollLeft + 20 || playheadX > el.scrollLeft + visibleW - 60) {
+      el.scrollLeft = Math.max(0, playheadX - visibleW * 0.25);
+    }
+  }, [isPlaying, followPlayhead, playheadBeat, beatWidth]);
 
   const snapStep = quantize > 0 ? quantize : 0.125;
 
@@ -617,7 +635,7 @@ export function PianoRoll({
             }}
           >
             {visibleRulerBeats.map((beat) => {
-              const isBar = beat % 4 === 0;
+              const isBar = beat % safeBpb === 0;
               return (
                 <div
                   key={beat}
@@ -628,12 +646,12 @@ export function PianoRoll({
                   }`}
                   style={{ left: beat * beatWidth, width: beatWidth }}
                 >
-                  {isBar ? beat / 4 + 1 : ''}
+                  {isBar ? beat / safeBpb + 1 : ''}
                 </div>
               );
             })}
             <div
-              className="pointer-events-none absolute top-0 bottom-0 w-[1px] bg-white"
+              className="pointer-events-none absolute top-0 bottom-0 w-[1.5px] bg-white will-change-transform"
               style={{ transform: `translateX(${playheadBeat * beatWidth}px)` }}
             >
               <div className="w-2 h-2 -ml-[3.5px] bg-white rotate-45 -mt-1" />
@@ -716,7 +734,7 @@ export function PianoRoll({
             <div
               className="pointer-events-none absolute inset-0"
               style={{
-                backgroundImage: `repeating-linear-gradient(to right, #545A62 0px, #545A62 1px, transparent 1px, transparent ${beatWidth * 4}px), repeating-linear-gradient(to right, #3B3B3B 0px, #3B3B3B 1px, transparent 1px, transparent ${beatWidth}px), repeating-linear-gradient(to right, #313131 0px, #313131 1px, transparent 1px, transparent ${beatWidth / 2}px)`,
+                backgroundImage: `repeating-linear-gradient(to right, #545A62 0px, #545A62 1px, transparent 1px, transparent ${beatWidth * safeBpb}px), repeating-linear-gradient(to right, #3B3B3B 0px, #3B3B3B 1px, transparent 1px, transparent ${beatWidth}px), repeating-linear-gradient(to right, #313131 0px, #313131 1px, transparent 1px, transparent ${beatWidth / 2}px)`,
               }}
             />
 
@@ -858,7 +876,7 @@ export function PianoRoll({
             )}
 
             <div
-              className="pointer-events-none absolute top-0 bottom-0 z-30 w-[1px] bg-white"
+              className="pointer-events-none absolute top-0 bottom-0 z-30 w-[1.5px] bg-white will-change-transform"
               style={{ transform: `translateX(${playheadBeat * beatWidth}px)` }}
             />
           </div>
@@ -915,7 +933,7 @@ export function PianoRoll({
                 <div
                   className="pointer-events-none absolute inset-0"
                   style={{
-                    backgroundImage: `repeating-linear-gradient(to right, #333333 0px, #333333 1px, transparent 1px, transparent ${beatWidth * 4}px), repeating-linear-gradient(to right, #202020 0px, #202020 1px, transparent 1px, transparent ${beatWidth}px)`,
+                    backgroundImage: `repeating-linear-gradient(to right, #333333 0px, #333333 1px, transparent 1px, transparent ${beatWidth * safeBpb}px), repeating-linear-gradient(to right, #202020 0px, #202020 1px, transparent 1px, transparent ${beatWidth}px)`,
                   }}
                 />
                 <svg className="pointer-events-none absolute inset-0" width={gridWidth} height={laneHeight}>
@@ -929,7 +947,7 @@ export function PianoRoll({
                   )}
                 </svg>
                 <div
-                  className="pointer-events-none absolute top-0 bottom-0 w-[1px] bg-white"
+                  className="pointer-events-none absolute top-0 bottom-0 w-[1.5px] bg-white will-change-transform"
                   style={{ transform: `translateX(${playheadBeat * beatWidth}px)` }}
                 />
               </div>
@@ -944,6 +962,18 @@ export function PianoRoll({
           <span>{notes.length} notes</span>
           <span className="text-[#404040]">|</span>
           <span>Ctrl+Wheel: H-Zoom · Alt+Wheel: V-Zoom</span>
+          <button
+            type="button"
+            onClick={() => setFollowPlayhead((v) => !v)}
+            className={`px-1.5 h-4 border rounded-[2px] transition-colors ${
+              followPlayhead
+                ? 'bg-[#173E58] border-[#29B6F6] text-[#7DD3FC]'
+                : 'bg-[#262626] border-[#3E3E3E] text-[#9CA3AF] hover:text-white'
+            }`}
+            title="Auto-scroll Piano Roll to follow playhead during playback"
+          >
+            Follow
+          </button>
           {onExtendBars && (
             <button
               type="button"

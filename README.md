@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="./public/assets/aistudio/E_fe28cdcc.png" alt="eSing SVS Logo" width="84" />
+</p>
+
 # eSing SVS Editor
 
 A browser-based **Singing Voice Synthesizer (SVS)** modeled after classic desktop vocal DAWs. Edit vocal melodies on a piano roll, paint freehand pitch bends, preview IPA transcriptions across 13 languages, import/export industry vocal formats, and render 44.1 kHz stereo `.wav` mixdowns — all locally in the browser with no backend required.

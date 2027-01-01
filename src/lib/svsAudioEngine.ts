@@ -74,7 +74,8 @@ function scheduleFormantNote(
   params: SvsParams,
   pitchOffsetSemitones = 0,
   gainMultiplier = 1,
-  panValue = 0
+  panValue = 0,
+  activeSources?: Set<AudioScheduledSourceNode>
 ) {
   const plan = analyzeSyllable(note.lyric, params.language);
   const formantRatio = Math.pow(2, params.formantShift / 12);
@@ -86,22 +87,24 @@ function scheduleFormantNote(
     params.legato > 0.05 &&
     Math.abs(note.start - (prevNote.start + prevNote.duration)) <= 0.35;
 
-  const glideTime = isLegatoFromPrev ? Math.min(durationSec * 0.4, 0.03 + params.legato * 0.14) : 0.015;
+  const safeDur = Math.max(0.03, durationSec);
+  const glideTime = isLegatoFromPrev
+    ? Math.max(0.006, Math.min(safeDur * 0.28, 0.018 + params.legato * 0.075))
+    : Math.min(0.01, safeDur * 0.15);
   const startFreq = isLegatoFromPrev
     ? midiToFreq(prevNote.pitch + params.octaveShift * 12 + pitchOffsetSemitones)
-    : targetFreq * (params.robotMode ? 1 : 0.988);
+    : targetFreq * (params.robotMode ? 1 : 0.99);
 
-  // Per-note panner & envelope
+  // Per-note panner & tight rhythmic envelope so fast notes snap crisply on the beat
   const envGain = ctx.createGain();
-  const safeDur = Math.max(0.08, durationSec);
-  const attack = Math.min(0.045, safeDur * 0.25);
-  const release = Math.min(0.09, safeDur * 0.3);
+  const attack = Math.min(0.018, safeDur * 0.16);
+  const release = Math.min(0.042, safeDur * 0.18);
   const peak = 0.38 * (note.velocity ?? 0.9) * gainMultiplier;
 
   envGain.gain.setValueAtTime(0.0001, startTime);
   envGain.gain.linearRampToValueAtTime(peak, startTime + attack);
   envGain.gain.setValueAtTime(peak * 0.94, Math.max(startTime + attack, startTime + safeDur - release));
-  envGain.gain.exponentialRampToValueAtTime(0.0001, startTime + safeDur + 0.025);
+  envGain.gain.exponentialRampToValueAtTime(0.0001, startTime + safeDur + 0.012);
 
   let outputNode: AudioNode = envGain;
   if ('createStereoPanner' in ctx && Math.abs(panValue) > 0.01) {
@@ -112,6 +115,14 @@ function scheduleFormantNote(
   }
   outputNode.connect(destination);
 
+  const trackSrc = (node: AudioScheduledSourceNode) => {
+    if (!activeSources) return;
+    activeSources.add(node);
+    node.onended = () => {
+      activeSources.delete(node);
+    };
+  };
+
   // Glottal oscillator
   const osc = ctx.createOscillator();
   if (params.robotMode) {
@@ -120,12 +131,12 @@ function scheduleFormantNote(
     osc.setPeriodicWave(glottalWave);
   }
   osc.frequency.setValueAtTime(startFreq, startTime);
-  osc.frequency.exponentialRampToValueAtTime(Math.max(40, targetFreq), startTime + glideTime);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(30, targetFreq), startTime + glideTime);
 
-  // Apply user-drawn freehand pitch bend curve (in semitones -> cents on detune)
+  // Apply user-drawn freehand pitch bend curve (Tempo-Map accurate)
   if (params.pitchCurve && params.pitchCurve.length > 0) {
-    const steps = Math.max(4, Math.min(48, Math.ceil(safeDur / 0.035)));
-    const secPerBeat = 60 / Math.max(40, params.bpm);
+    const steps = Math.max(3, Math.min(32, Math.ceil(safeDur / 0.035)));
+    const noteStartSec = beatToSeconds(note.start, params.bpm, params.tempoEvents);
     osc.detune.setValueAtTime(
       samplePitchOffset(params.pitchCurve, note.start) * 100,
       startTime
@@ -133,14 +144,14 @@ function scheduleFormantNote(
     for (let s = 1; s <= steps; s++) {
       const frac = s / steps;
       const t = startTime + frac * safeDur;
-      const beatAt = note.start + (frac * safeDur) / secPerBeat;
+      const beatAt = secondsToBeat(noteStartSec + frac * safeDur, params.bpm, params.tempoEvents);
       const cents = samplePitchOffset(params.pitchCurve, beatAt) * 100;
       osc.detune.linearRampToValueAtTime(Math.max(-1200, Math.min(1200, cents)), t);
     }
   }
 
-  // Subtle delayed vibrato LFO (vocal realism!)
-  if (params.vibrato > 0.02 && safeDur > 0.18) {
+  // Subtle delayed vibrato LFO (only on longer notes so fast runs stay crisp)
+  if (params.vibrato > 0.02 && safeDur > 0.22) {
     const lfo = ctx.createOscillator();
     const lfoGain = ctx.createGain();
     lfo.type = 'sine';
@@ -149,11 +160,12 @@ function scheduleFormantNote(
     const vibDelay = Math.min(safeDur * 0.35, 0.14);
     lfoGain.gain.setValueAtTime(0, startTime);
     lfoGain.gain.linearRampToValueAtTime(0, startTime + vibDelay);
-    lfoGain.gain.linearRampToValueAtTime(vibratoCents, startTime + Math.min(safeDur, vibDelay + 0.22));
+    lfoGain.gain.linearRampToValueAtTime(vibratoCents, startTime + Math.min(safeDur, vibDelay + 0.2));
     lfo.connect(lfoGain);
     lfoGain.connect(osc.detune);
     lfo.start(startTime);
-    lfo.stop(startTime + safeDur + 0.05);
+    lfo.stop(startTime + safeDur + 0.02);
+    trackSrc(lfo);
   }
 
   // Mix subtle breathiness noise directly into the vocal tract excitation
@@ -179,7 +191,8 @@ function scheduleFormantNote(
     breathFilter.connect(breathGain);
     breathGain.connect(excitation);
     breathSrc.start(startTime, Math.random() * 1.2);
-    breathSrc.stop(startTime + safeDur + 0.04);
+    breathSrc.stop(startTime + safeDur + 0.02);
+    trackSrc(breathSrc);
   }
 
   // 4-band parallel Klatt-inspired formant resonator bank
@@ -262,10 +275,12 @@ function scheduleFormantNote(
 
     consSrc.start(startTime, Math.random() * 0.8);
     consSrc.stop(startTime + cDur + 0.01);
+    trackSrc(consSrc);
   }
 
   osc.start(startTime);
-  osc.stop(startTime + safeDur + 0.05);
+  osc.stop(startTime + safeDur + 0.02);
+  trackSrc(osc);
 }
 
 function scheduleEspeakNote(
@@ -278,9 +293,10 @@ function scheduleEspeakNote(
   params: SvsParams,
   pitchOffsetSemitones = 0,
   gainMultiplier = 1,
-  panValue = 0
+  panValue = 0,
+  activeSources?: Set<AudioScheduledSourceNode>
 ) {
-  const safeDur = Math.max(0.1, durationSec);
+  const safeDur = Math.max(0.04, durationSec);
   const targetMidi = note.pitch + params.octaveShift * 12 + pitchOffsetSemitones;
   // Approximate eSpeak base speaking fundamental pitch (~125 Hz male base at pitch 50)
   const basePitchHz = 95 + (params.espeakBasePitch / 99) * 115;
@@ -289,13 +305,21 @@ function scheduleEspeakNote(
   // Keep playbackRate musically legible inside [0.45 .. 2.8]
   const clampedRate = Math.max(0.45, Math.min(2.8, rawRate));
 
+  const trackSrc = (node: AudioScheduledSourceNode) => {
+    if (!activeSources) return;
+    activeSources.add(node);
+    node.onended = () => {
+      activeSources.delete(node);
+    };
+  };
+
   const src = ctx.createBufferSource();
   src.buffer = buffer;
   src.playbackRate.setValueAtTime(clampedRate, startTime);
 
   if (params.pitchCurve && params.pitchCurve.length > 0) {
-    const steps = Math.max(4, Math.min(48, Math.ceil(safeDur / 0.035)));
-    const secPerBeat = 60 / Math.max(40, params.bpm);
+    const steps = Math.max(3, Math.min(32, Math.ceil(safeDur / 0.035)));
+    const noteStartSec = beatToSeconds(note.start, params.bpm, params.tempoEvents);
     src.detune.setValueAtTime(
       samplePitchOffset(params.pitchCurve, note.start) * 100,
       startTime
@@ -303,31 +327,34 @@ function scheduleEspeakNote(
     for (let s = 1; s <= steps; s++) {
       const frac = s / steps;
       const t = startTime + frac * safeDur;
-      const beatAt = note.start + (frac * safeDur) / secPerBeat;
+      const beatAt = secondsToBeat(noteStartSec + frac * safeDur, params.bpm, params.tempoEvents);
       const cents = samplePitchOffset(params.pitchCurve, beatAt) * 100;
       src.detune.linearRampToValueAtTime(Math.max(-1200, Math.min(1200, cents)), t);
     }
   }
 
-  if (params.vibrato > 0.02 && safeDur > 0.18) {
+  if (params.vibrato > 0.02 && safeDur > 0.22) {
     const lfo = ctx.createOscillator();
     const lfoGain = ctx.createGain();
     lfo.type = 'sine';
     lfo.frequency.setValueAtTime(5.4, startTime);
     lfoGain.gain.setValueAtTime(0, startTime);
-    lfoGain.gain.linearRampToValueAtTime(params.vibrato * 28, startTime + Math.min(safeDur * 0.5, 0.25));
+    lfoGain.gain.linearRampToValueAtTime(params.vibrato * 28, startTime + Math.min(safeDur * 0.5, 0.22));
     lfo.connect(lfoGain);
     lfoGain.connect(src.detune);
     lfo.start(startTime);
-    lfo.stop(startTime + safeDur + 0.06);
+    lfo.stop(startTime + safeDur + 0.02);
+    trackSrc(lfo);
   }
 
   const envGain = ctx.createGain();
   const peak = 0.65 * (note.velocity ?? 0.9) * gainMultiplier;
+  const attack = Math.min(0.012, safeDur * 0.2);
+  const release = Math.min(0.035, safeDur * 0.22);
   envGain.gain.setValueAtTime(0.0001, startTime);
-  envGain.gain.linearRampToValueAtTime(peak, startTime + 0.015);
-  envGain.gain.setValueAtTime(peak * 0.9, Math.max(startTime + 0.02, startTime + safeDur - 0.055));
-  envGain.gain.exponentialRampToValueAtTime(0.0001, startTime + safeDur + 0.02);
+  envGain.gain.linearRampToValueAtTime(peak, startTime + attack);
+  envGain.gain.setValueAtTime(peak * 0.9, Math.max(startTime + attack, startTime + safeDur - release));
+  envGain.gain.exponentialRampToValueAtTime(0.0001, startTime + safeDur + 0.01);
 
   let out: AudioNode = envGain;
   if ('createStereoPanner' in ctx && Math.abs(panValue) > 0.01) {
@@ -341,7 +368,8 @@ function scheduleEspeakNote(
   out.connect(destination);
 
   src.start(startTime);
-  src.stop(startTime + safeDur + 0.04);
+  src.stop(startTime + safeDur + 0.015);
+  trackSrc(src);
 }
 
 function scheduleBackingChord(
@@ -394,6 +422,19 @@ class SvsAudioEngine {
   private songDurationSec = 0;
   private rafId: number | null = null;
   private stopTimer: number | null = null;
+  private schedulerTimer: number | null = null;
+  private activeSources = new Set<AudioScheduledSourceNode>();
+  private liveTracks: SvsTrack[] = [];
+  private liveParams: SvsParams | null = null;
+  private liveUsedFallback = false;
+  private trackCursors = new Map<string, number>();
+  private trackSortedNotes = new Map<string, SvsNote[]>();
+  private trackGainNodes = new Map<string, GainNode>();
+  private nextMetroBeat = 0;
+  private playAnchorCtxTime = 0;
+  private playAnchorSongSec = 0;
+  private playbackSessionId = 0;
+  private lastActiveNoteId: string | null = null;
 
   private ensureContext(): AudioContext {
     const AudioCtx =
@@ -702,18 +743,139 @@ class SvsAudioEngine {
     return { usedFallback };
   }
 
+  private stopAllSources(): void {
+    this.activeSources.forEach((node) => {
+      try {
+        node.onended = null;
+        node.stop();
+        node.disconnect();
+      } catch {
+        // Ignore already-stopped nodes
+      }
+    });
+    this.activeSources.clear();
+  }
+
+  private clearTrackBuses(): void {
+    this.trackGainNodes.forEach((g) => {
+      try {
+        g.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    });
+    this.trackGainNodes.clear();
+  }
+
+  private findFirstNoteIndexAtOrAfter(sorted: SvsNote[], beat: number): number {
+    let lo = 0;
+    let hi = sorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (sorted[mid].start + sorted[mid].duration <= beat + 0.0001) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  private findActiveNoteIdAt(beat: number): string | null {
+    const hasSolo = this.liveTracks.some((t) => t.solo);
+    for (const track of this.liveTracks) {
+      const audible = hasSolo ? track.solo : !track.muted;
+      if (!audible) continue;
+      const sorted = this.trackSortedNotes.get(track.id);
+      if (!sorted || sorted.length === 0) continue;
+      let lo = 0;
+      let hi = sorted.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const n = sorted[mid];
+        if (beat < n.start) hi = mid - 1;
+        else if (beat >= n.start + n.duration) lo = mid + 1;
+        else return n.id;
+      }
+    }
+    return null;
+  }
+
+  updateLivePlayback(tracks: SvsTrack[], baseParams: SvsParams): void {
+    if (!this.isPlayingState || !this.ctx || !this.liveParams) return;
+    const ctx = this.ctx;
+    const prev = this.liveParams;
+    const elapsed = Math.max(0, ctx.currentTime - this.playAnchorCtxTime);
+    const currentBeat = secondsToBeat(this.playAnchorSongSec + elapsed, prev.bpm, prev.tempoEvents);
+
+    const tempoChanged =
+      prev.bpm !== baseParams.bpm ||
+      JSON.stringify(prev.tempoEvents || []) !== JSON.stringify(baseParams.tempoEvents || []);
+
+    this.liveTracks = tracks;
+    this.liveParams = baseParams;
+
+    // Update live gain & reverb immediately
+    if (this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(baseParams.volume, ctx.currentTime, 0.015);
+    }
+    if (this.wetBus) {
+      this.wetBus.gain.setTargetAtTime(baseParams.reverb * 0.55, ctx.currentTime, 0.02);
+    }
+    const hasSolo = tracks.some((t) => t.solo);
+    for (const track of tracks) {
+      const g = this.trackGainNodes.get(track.id);
+      if (g) {
+        const audible = hasSolo ? track.solo : !track.muted;
+        g.gain.setTargetAtTime(
+          audible ? Math.max(0, Math.min(1.5, track.volume)) : 0,
+          ctx.currentTime,
+          0.012
+        );
+      }
+    }
+
+    if (tempoChanged) {
+      this.stopAllSources();
+      this.playAnchorCtxTime = ctx.currentTime + 0.025;
+      this.playAnchorSongSec = beatToSeconds(currentBeat, baseParams.bpm, baseParams.tempoEvents);
+      this.songDurationSec = Math.max(
+        0.1,
+        beatToSeconds(baseParams.totalBeats, baseParams.bpm, baseParams.tempoEvents) -
+          this.playAnchorSongSec
+      );
+      this.nextMetroBeat = Math.ceil(currentBeat - 0.001);
+      for (const track of tracks) {
+        const sorted = this.trackSortedNotes.get(track.id) || [];
+        this.trackCursors.set(track.id, this.findFirstNoteIndexAtOrAfter(sorted, currentBeat));
+      }
+    }
+  }
+
   stop(): void {
+    this.playbackSessionId += 1;
     this.activeStopFlag = true;
     this.isPlayingState = false;
+    this.lastActiveNoteId = null;
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+    if (this.schedulerTimer !== null) {
+      window.clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
     }
     if (this.stopTimer !== null) {
       window.clearTimeout(this.stopTimer);
       this.stopTimer = null;
     }
-    // Tear down context graph so queued notes stop immediately
+    this.stopAllSources();
+    this.clearTrackBuses();
+    this.trackCursors.clear();
+  }
+
+  dispose(): void {
+    this.stop();
     if (this.ctx && this.ctx.state !== 'closed') {
       this.ctx.close().catch(() => {});
       this.ctx = null;
@@ -836,8 +998,20 @@ class SvsAudioEngine {
     } = {}
   ): Promise<{ usedFallback: boolean }> {
     this.stop();
+    const sessionId = this.playbackSessionId;
     const ctx = this.ensureContext();
     this.activeStopFlag = false;
+
+    // Wait briefly for browser audio thread to wake up so beat timing never drags at start
+    if (ctx.state === 'suspended') {
+      await Promise.race([
+        ctx.resume().catch(() => {}),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 120)),
+      ]);
+    }
+    if (this.activeStopFlag || sessionId !== this.playbackSessionId) {
+      return { usedFallback: false };
+    }
 
     const hasSolo = tracks.some((t) => t.solo);
     const audibleTracks = tracks.filter((t) => (hasSolo ? t.solo : !t.muted) && t.notes.length > 0);
@@ -858,58 +1032,121 @@ class SvsAudioEngine {
       }
     }
     options.onStatus?.(null);
-    if (this.activeStopFlag) return { usedFallback };
+    if (this.activeStopFlag || sessionId !== this.playbackSessionId) {
+      return { usedFallback };
+    }
 
-    const tempoEvents = baseParams.tempoEvents;
-    const beatsPerBar = Math.max(1, baseParams.beatsPerBar ?? 4);
-    const totalSec = beatToSeconds(baseParams.totalBeats, baseParams.bpm, tempoEvents);
-    const startOffsetBeat = Math.max(0, Math.min(baseParams.totalBeats - 0.1, options.startBeat ?? 0));
-    const startOffsetSec = beatToSeconds(startOffsetBeat, baseParams.bpm, tempoEvents);
+    const startOffsetBeat = Math.max(0, Math.min(baseParams.totalBeats - 0.05, options.startBeat ?? 0));
+    const startOffsetSec = beatToSeconds(startOffsetBeat, baseParams.bpm, baseParams.tempoEvents);
+    const totalSec = beatToSeconds(baseParams.totalBeats, baseParams.bpm, baseParams.tempoEvents);
 
+    this.liveTracks = tracks;
+    this.liveParams = baseParams;
+    this.liveUsedFallback = usedFallback;
+    this.playAnchorSongSec = startOffsetSec;
+    this.playAnchorCtxTime = ctx.currentTime + 0.025;
+    this.startCtxTime = this.playAnchorCtxTime;
     this.songDurationSec = Math.max(0.1, totalSec - startOffsetSec);
     this.isPlayingState = true;
-    this.startCtxTime = ctx.currentTime + 0.04;
+    this.nextMetroBeat = Math.ceil(startOffsetBeat - 0.001);
+    this.lastActiveNoteId = null;
 
-    const allSortedNotes: SvsNote[] = [];
+    this.trackSortedNotes.clear();
+    this.trackCursors.clear();
+    this.clearTrackBuses();
 
     if (this.masterGain && this.dryBus && this.wetBus) {
-      this.masterGain.gain.setValueAtTime(baseParams.volume, this.startCtxTime);
-      this.dryBus.gain.setValueAtTime(1.0, this.startCtxTime);
-      this.wetBus.gain.setValueAtTime(baseParams.reverb * 0.55, this.startCtxTime);
+      this.masterGain.gain.setValueAtTime(baseParams.volume, ctx.currentTime);
+      this.dryBus.gain.setValueAtTime(1.0, ctx.currentTime);
+      this.wetBus.gain.setValueAtTime(baseParams.reverb * 0.55, ctx.currentTime);
 
-      // Optional crisp metronome click track (cap to avoid massive pre-scheduling on 1-hour tracks)
-      if (baseParams.metronome) {
-        const metroBus = ctx.createGain();
-        metroBus.gain.setValueAtTime(0.32, this.startCtxTime);
-        metroBus.connect(this.masterGain);
-        const firstBeat = Math.ceil(startOffsetBeat - 0.001);
-        const lastBeat = Math.min(Math.floor(baseParams.totalBeats - 0.01), firstBeat + 600);
-        for (let b = firstBeat; b <= lastBeat; b++) {
-          const clickTime =
-            this.startCtxTime + (beatToSeconds(b, baseParams.bpm, tempoEvents) - startOffsetSec);
+      for (const track of tracks) {
+        const trackBus = ctx.createGain();
+        const audible = hasSolo ? track.solo : !track.muted;
+        trackBus.gain.setValueAtTime(
+          audible ? Math.max(0, Math.min(1.5, track.volume)) : 0,
+          ctx.currentTime
+        );
+        trackBus.connect(this.dryBus);
+        trackBus.connect(this.wetBus);
+        this.trackGainNodes.set(track.id, trackBus);
+
+        const sorted = [...track.notes].sort((a, b) => a.start - b.start);
+        this.trackSortedNotes.set(track.id, sorted);
+        this.trackCursors.set(track.id, this.findFirstNoteIndexAtOrAfter(sorted, startOffsetBeat));
+      }
+    }
+
+    // Precision lookahead scheduler: keeps only ~0.45s of nodes alive so playback never lags!
+    const LOOKAHEAD_SEC = 0.45;
+    const scheduleWindow = () => {
+      if (!this.isPlayingState || !this.ctx || !this.liveParams || sessionId !== this.playbackSessionId) {
+        return;
+      }
+      const lp = this.liveParams;
+      const tempoEvents = lp.tempoEvents;
+      const beatsPerBar = Math.max(1, lp.beatsPerBar ?? 4);
+      const nowCtx = this.ctx.currentTime;
+      const elapsedSec = Math.max(0, nowCtx - this.playAnchorCtxTime);
+      const windowEndSongSec = this.playAnchorSongSec + elapsedSec + LOOKAHEAD_SEC;
+      const windowEndBeat = secondsToBeat(windowEndSongSec, lp.bpm, tempoEvents);
+      const currentBeatNow = secondsToBeat(
+        this.playAnchorSongSec + elapsedSec,
+        lp.bpm,
+        tempoEvents
+      );
+
+      // End-of-song check
+      if (currentBeatNow >= lp.totalBeats) {
+        if (options.loop && !this.activeStopFlag) {
+          this.playTracks(this.liveTracks, lp, { ...options, startBeat: 0 }).catch(() => {});
+          return;
+        }
+        this.stop();
+        options.onNoteActive?.(null);
+        options.onBeat?.(0);
+        options.onEnded?.();
+        return;
+      }
+
+      // Schedule metronome clicks inside lookahead window
+      if (lp.metronome && this.masterGain) {
+        const lastMetro = Math.min(Math.floor(lp.totalBeats - 0.01), Math.floor(windowEndBeat));
+        while (this.nextMetroBeat <= lastMetro) {
+          const b = this.nextMetroBeat++;
+          const clickSongSec = beatToSeconds(b, lp.bpm, tempoEvents);
+          const clickTime = Math.max(
+            nowCtx,
+            this.playAnchorCtxTime + (clickSongSec - this.playAnchorSongSec)
+          );
           const isDownbeat = ((b % beatsPerBar) + beatsPerBar) % beatsPerBar === 0;
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
           osc.type = 'triangle';
           osc.frequency.setValueAtTime(isDownbeat ? 1420 : 960, clickTime);
           gain.gain.setValueAtTime(0.0001, clickTime);
-          gain.gain.linearRampToValueAtTime(isDownbeat ? 0.9 : 0.5, clickTime + 0.003);
-          gain.gain.exponentialRampToValueAtTime(0.0001, clickTime + 0.04);
+          gain.gain.linearRampToValueAtTime(isDownbeat ? 0.34 : 0.2, clickTime + 0.002);
+          gain.gain.exponentialRampToValueAtTime(0.0001, clickTime + 0.036);
           osc.connect(gain);
-          gain.connect(metroBus);
+          gain.connect(this.masterGain);
           osc.start(clickTime);
-          osc.stop(clickTime + 0.045);
+          osc.stop(clickTime + 0.04);
+          this.activeSources.add(osc);
+          osc.onended = () => this.activeSources.delete(osc);
         }
+      } else {
+        this.nextMetroBeat = Math.max(this.nextMetroBeat, Math.ceil(currentBeatNow - 0.001));
       }
 
-      for (const track of audibleTracks) {
-        const trackBus = ctx.createGain();
-        trackBus.gain.setValueAtTime(Math.max(0, Math.min(1.5, track.volume)), this.startCtxTime);
-        trackBus.connect(this.dryBus);
-        trackBus.connect(this.wetBus);
+      // Schedule vocal notes per track inside lookahead window (O(notes in window)!)
+      for (const track of this.liveTracks) {
+        const trackBus = this.trackGainNodes.get(track.id);
+        const sorted = this.trackSortedNotes.get(track.id);
+        if (!trackBus || !sorted || sorted.length === 0) continue;
 
+        let cursor = this.trackCursors.get(track.id) ?? 0;
         const trackParams: SvsParams = {
-          ...baseParams,
+          ...lp,
           mode: track.mode,
           language: track.language,
           formantShift: track.formantShift,
@@ -919,32 +1156,46 @@ class SvsAudioEngine {
           backingPad: false,
         };
 
-        const sorted = [...track.notes].sort((a, b) => a.start - b.start);
-        allSortedNotes.push(...sorted);
+        while (cursor < sorted.length && sorted[cursor].start <= windowEndBeat) {
+          const note = sorted[cursor];
+          const prev = cursor > 0 ? sorted[cursor - 1] : null;
+          cursor += 1;
 
-        for (let i = 0; i < sorted.length; i++) {
-          const note = sorted[i];
-          const prev = i > 0 ? sorted[i - 1] : null;
-          if (note.start + note.duration <= startOffsetBeat) continue;
+          if (note.start + note.duration <= currentBeatNow - 0.02) continue;
 
-          const clippedStart = Math.max(note.start, startOffsetBeat);
-          const noteStartSec = beatToSeconds(clippedStart, baseParams.bpm, tempoEvents);
-          const noteEndSec = beatToSeconds(note.start + note.duration, baseParams.bpm, tempoEvents);
-          const noteTime = this.startCtxTime + (noteStartSec - startOffsetSec);
+          const clippedStart = Math.max(note.start, currentBeatNow);
+          const noteStartSec = beatToSeconds(clippedStart, lp.bpm, tempoEvents);
+          const noteEndSec = beatToSeconds(note.start + note.duration, lp.bpm, tempoEvents);
+          const noteTime = Math.max(
+            nowCtx,
+            this.playAnchorCtxTime + (noteStartSec - this.playAnchorSongSec)
+          );
           const noteDur = Math.max(0.02, noteEndSec - noteStartSec);
 
-          const useEspeak = track.mode === 'espeak' && !usedFallback;
+          const useEspeak = track.mode === 'espeak' && !this.liveUsedFallback;
           if (useEspeak) {
-            const buf = this.buildEspeakAudioBuffer(ctx, note.lyric, trackParams);
+            const buf = this.buildEspeakAudioBuffer(this.ctx, note.lyric, trackParams);
             if (buf) {
-              scheduleEspeakNote(ctx, trackBus, buf, note, noteTime, noteDur, trackParams, 0, 1, track.pan);
+              scheduleEspeakNote(
+                this.ctx,
+                trackBus,
+                buf,
+                note,
+                noteTime,
+                noteDur,
+                trackParams,
+                0,
+                1,
+                track.pan,
+                this.activeSources
+              );
               continue;
             }
           }
 
           if (this.glottalWave && this.noiseBuffer) {
             scheduleFormantNote(
-              ctx,
+              this.ctx,
               trackBus,
               this.glottalWave,
               this.noiseBuffer,
@@ -955,41 +1206,42 @@ class SvsAudioEngine {
               trackParams,
               0,
               1,
-              track.pan
+              track.pan,
+              this.activeSources
             );
           }
         }
+        this.trackCursors.set(track.id, cursor);
       }
-    }
+    };
+
+    // Prime first window immediately, then pump every 35ms
+    scheduleWindow();
+    this.schedulerTimer = window.setInterval(scheduleWindow, 35);
 
     const tick = () => {
-      if (!this.isPlayingState || !this.ctx) return;
-      const elapsedSec = Math.max(0, this.ctx.currentTime - this.startCtxTime);
-      const currentBeat = secondsToBeat(startOffsetSec + elapsedSec, baseParams.bpm, tempoEvents);
-      options.onBeat?.(Math.min(baseParams.totalBeats, currentBeat));
-
-      const activeNote = allSortedNotes.find(
-        (n) => currentBeat >= n.start && currentBeat < n.start + n.duration
+      if (!this.isPlayingState || !this.ctx || !this.liveParams || sessionId !== this.playbackSessionId) {
+        return;
+      }
+      const lp = this.liveParams;
+      const elapsedSec = Math.max(0, this.ctx.currentTime - this.playAnchorCtxTime);
+      const currentBeat = Math.min(
+        lp.totalBeats,
+        secondsToBeat(this.playAnchorSongSec + elapsedSec, lp.bpm, lp.tempoEvents)
       );
-      options.onNoteActive?.(activeNote ? activeNote.id : null);
+      options.onBeat?.(currentBeat);
 
-      if (elapsedSec < this.songDurationSec + 0.15) {
+      const nextActiveId = this.findActiveNoteIdAt(currentBeat);
+      if (nextActiveId !== this.lastActiveNoteId) {
+        this.lastActiveNoteId = nextActiveId;
+        options.onNoteActive?.(nextActiveId);
+      }
+
+      if (this.isPlayingState) {
         this.rafId = window.requestAnimationFrame(tick);
       }
     };
     this.rafId = window.requestAnimationFrame(tick);
-
-    this.stopTimer = window.setTimeout(() => {
-      if (!this.isPlayingState) return;
-      if (options.loop && !this.activeStopFlag) {
-        this.playTracks(tracks, baseParams, { ...options, startBeat: 0 }).catch(() => {});
-        return;
-      }
-      this.stop();
-      options.onNoteActive?.(null);
-      options.onBeat?.(0);
-      options.onEnded?.();
-    }, (this.songDurationSec + 0.25) * 1000);
 
     return { usedFallback };
   }

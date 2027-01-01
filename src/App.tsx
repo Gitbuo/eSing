@@ -485,7 +485,18 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handlePlayToggle, handleUndo, handleRedo, pushHistory, tracks, activeTrackId]);
 
-  useEffect(() => () => svsAudioEngine.stop(), []);
+  useEffect(() => () => svsAudioEngine.dispose(), []);
+
+  // Push live tempo, metronome, volume, mute/solo changes directly to the running lookahead scheduler
+  useEffect(() => {
+    if (!isPlaying) return;
+    svsAudioEngine.updateLivePlayback(tracks, {
+      ...params,
+      tempoEvents,
+      beatsPerBar,
+      metronome: metronomeEnabled,
+    });
+  }, [isPlaying, tracks, params, tempoEvents, beatsPerBar, metronomeEnabled]);
 
   // Automatically keep workspace panels proportional to the current screen size
   useEffect(() => {
@@ -533,6 +544,9 @@ export default function App() {
       language: found.language,
     });
     setScale(found.scale);
+    setTempoEvents([]);
+    setBeatsPerBar(4);
+    setTimeSigLabel('4/4');
     setParams((prev) => ({
       ...prev,
       bpm: found.bpm,
@@ -546,6 +560,9 @@ export default function App() {
     const fresh = createTrackFromPreset('Track 1', TRACK_COLORS[0], [], [], '', 'en');
     setTracks([fresh]);
     setActiveTrackId(fresh.id);
+    setTempoEvents([]);
+    setBeatsPerBar(4);
+    setTimeSigLabel('4/4');
     setParams((prev) => ({ ...prev, totalBeats: 16 }));
     setSelectedNoteId(null);
     flashToast('Created new project.');
@@ -557,13 +574,21 @@ export default function App() {
     try {
       const incomingTracks: SvsTrack[] = [];
       let importedBpm = params.bpm;
+      let importedTempoEvents: TempoEvent[] | undefined;
+      let importedBeatsPerBar: number | undefined;
       let maxBeatsNeeded = params.totalBeats;
       let totalNotesCount = 0;
 
       for (const file of files) {
         const proj = await importProjectFile(file);
-        const nextBpm = Math.max(60, Math.min(200, proj.bpm || importedBpm));
+        const nextBpm = Math.max(40, Math.min(260, proj.bpm || importedBpm));
         importedBpm = nextBpm;
+        if (proj.tempoEvents && proj.tempoEvents.length > 0 && !importedTempoEvents) {
+          importedTempoEvents = proj.tempoEvents;
+        }
+        if (proj.beatsPerBar && proj.beatsPerBar >= 1 && !importedBeatsPerBar) {
+          importedBeatsPerBar = proj.beatsPerBar;
+        }
         const maxBeats = getMaxBeatsUnderOneHour(nextBpm);
 
         const rawTracks =
@@ -622,6 +647,15 @@ export default function App() {
         bpm: importedBpm,
         totalBeats: Math.max(16, Math.min(maxAllowed, maxBeatsNeeded)),
       }));
+      if (importedTempoEvents) {
+        setTempoEvents(importedTempoEvents);
+      } else {
+        setTempoEvents([]);
+      }
+      if (importedBeatsPerBar) {
+        setBeatsPerBar(importedBeatsPerBar);
+        setTimeSigLabel(importedBeatsPerBar === 6 || importedBeatsPerBar === 7 ? `${importedBeatsPerBar}/8` : `${importedBeatsPerBar}/4`);
+      }
 
       // If single empty track exists, replace it cleanly; otherwise append all imported tracks
       if (tracks.length === 1 && tracks[0].notes.length === 0) {
@@ -659,7 +693,23 @@ export default function App() {
     } else if (format === 'esing') {
       triggerDownload(
         new Blob(
-          [JSON.stringify({ version: 2, name, bpm: params.bpm, language, notes, pitchCurve, tracks }, null, 2)],
+          [
+            JSON.stringify(
+              {
+                version: 2,
+                name,
+                bpm: params.bpm,
+                tempoEvents,
+                beatsPerBar,
+                language,
+                notes,
+                pitchCurve,
+                tracks,
+              },
+              null,
+              2
+            ),
+          ],
           { type: 'application/json' }
         ),
         `${safe}.esing.json`
@@ -1188,6 +1238,8 @@ export default function App() {
               notes={activeTrack.notes}
               pitchCurve={activeTrack.pitchCurve}
               totalBeats={params.totalBeats}
+              beatsPerBar={beatsPerBar}
+              isPlaying={isPlaying}
               scale={scale}
               language={activeTrack.language}
               tool={tool}

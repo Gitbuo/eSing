@@ -105,9 +105,11 @@ export function MenuBar({
       className="relative z-50 h-7 bg-[#1A1A1A] border-b border-[#0E0E0E] flex items-center px-2 select-none"
     >
       <div className="flex items-center gap-1.5 pr-3 mr-1 border-r border-[#333333]">
-        <span className="inline-flex items-center justify-center w-4 h-4 bg-[#2395D8] text-white font-bold text-[10px] rounded-[2px]">
-          V
-        </span>
+        <img
+          src="./assets/aistudio/E_fe28cdcc.png"
+          alt="eSing logo"
+          className="w-5 h-5 rounded-[3px] object-cover border border-[#383838] shrink-0"
+        />
         <span className="text-[11px] font-semibold text-white whitespace-nowrap shrink-0">
           eSing SVS
         </span>

@@ -4,6 +4,7 @@ import {
   type PitchPoint,
   type SvsLanguageCode,
   type SvsNote,
+  type TempoEvent,
 } from './svsTypes';
 
 export interface ImportedTrack {
@@ -28,6 +29,8 @@ export interface ImportedProject {
   language?: SvsLanguageCode;
   chords?: BackingChord[];
   tracks?: ImportedTrack[];
+  tempoEvents?: TempoEvent[];
+  beatsPerBar?: number;
 }
 
 export type ExportFormatId =
@@ -177,20 +180,33 @@ export function parseUstx(text: string, filename = 'project.ustx'): ImportedProj
   // OpenUtau supports JSON or YAML; try JSON first
   try {
     const data = JSON.parse(text);
-    const bpm = Number(data?.tempos?.[0]?.bpm || data?.bpm || 120);
+    const res = Number(data?.resolution) > 0 ? Number(data.resolution) : UST_TICKS_PER_BEAT;
+    const rawTempos = Array.isArray(data?.tempos) ? data.tempos : [];
+    const sortedTempos = [...rawTempos]
+      .filter((t) => Number.isFinite(Number(t?.bpm)))
+      .sort((a, b) => Number(a?.position ?? 0) - Number(b?.position ?? 0));
+    const bpm = Number(sortedTempos[0]?.bpm || data?.bpm || 120);
+    const tempoEvents: TempoEvent[] = sortedTempos
+      .filter((t) => Number(t?.position ?? 0) > 0)
+      .map((t) => ({
+        id: nextNoteId('tmp'),
+        beat: Number(t.position) / res,
+        bpm: Math.max(40, Math.min(260, Math.round(Number(t.bpm)))),
+      }));
+    const beatsPerBar = Number(data?.time_signatures?.[0]?.beat_per_bar) || 4;
     const parts = Array.isArray(data?.voice_parts) ? data.voice_parts : [];
     const importedTracks: ImportedTrack[] = [];
 
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
-      const partOffset = Number(part?.position ?? 0) / UST_TICKS_PER_BEAT;
+      const partOffset = Number(part?.position ?? 0) / res;
       const partNotes: SvsNote[] = [];
       for (const n of part?.notes || []) {
         partNotes.push({
           id: nextNoteId('ustx'),
           pitch: Math.max(12, Math.min(108, Number(n.tone ?? n.pitch ?? 60))),
-          start: partOffset + Number(n.position ?? 0) / UST_TICKS_PER_BEAT,
-          duration: Math.max(0.125, Number(n.duration ?? 480) / UST_TICKS_PER_BEAT),
+          start: partOffset + Number(n.position ?? 0) / res,
+          duration: Math.max(0.0625, Number(n.duration ?? res) / res),
           lyric: String(n.lyric ?? 'la'),
         });
       }
@@ -208,8 +224,8 @@ export function parseUstx(text: string, filename = 'project.ustx'): ImportedProj
       const partNotes: SvsNote[] = data.notes.map((n: Record<string, unknown>) => ({
         id: nextNoteId('ustx'),
         pitch: Math.max(12, Math.min(108, Number(n.tone ?? n.pitch ?? 60))),
-        start: Number(n.position ?? 0) / UST_TICKS_PER_BEAT,
-        duration: Math.max(0.125, Number(n.duration ?? 480) / UST_TICKS_PER_BEAT),
+        start: Number(n.position ?? 0) / res,
+        duration: Math.max(0.0625, Number(n.duration ?? res) / res),
         lyric: String(n.lyric ?? 'la'),
       }));
       importedTracks.push({
@@ -229,6 +245,8 @@ export function parseUstx(text: string, filename = 'project.ustx'): ImportedProj
       pitchCurve: first?.pitchCurve || [],
       language: first?.language || 'en',
       tracks: importedTracks,
+      tempoEvents,
+      beatsPerBar,
     };
   } catch {
     // Parse standard OpenUtau YAML subset
@@ -317,7 +335,19 @@ export function exportUstx(
  * =========================== */
 export function parseSvp(text: string, filename = 'project.svp'): ImportedProject {
   const data = JSON.parse(text);
-  const bpm = Number(data?.time?.tempo?.[0]?.bpm || 120);
+  const rawTempos = Array.isArray(data?.time?.tempo) ? data.time.tempo : [];
+  const sortedTempos = [...rawTempos]
+    .filter((t) => Number.isFinite(Number(t?.bpm)))
+    .sort((a, b) => Number(a?.position ?? 0) - Number(b?.position ?? 0));
+  const bpm = Number(sortedTempos[0]?.bpm || 120);
+  const tempoEvents: TempoEvent[] = sortedTempos
+    .filter((t) => Number(t?.position ?? 0) > 0)
+    .map((t) => ({
+      id: nextNoteId('tmp'),
+      beat: Number(t.position) / SVP_BLICKS_PER_BEAT,
+      bpm: Math.max(40, Math.min(260, Math.round(Number(t.bpm)))),
+    }));
+  const beatsPerBar = Number(data?.time?.meter?.[0]?.numerator) || 4;
   const tracks = Array.isArray(data?.tracks) ? data.tracks : [];
   const importedTracks: ImportedTrack[] = [];
 
@@ -330,7 +360,7 @@ export function parseSvp(text: string, filename = 'project.svp'): ImportedProjec
         id: nextNoteId('svp'),
         pitch: Math.max(12, Math.min(108, Number(n.pitch ?? 60))),
         start: Number(n.onset ?? 0) / SVP_BLICKS_PER_BEAT,
-        duration: Math.max(0.125, Number(n.duration ?? SVP_BLICKS_PER_BEAT) / SVP_BLICKS_PER_BEAT),
+        duration: Math.max(0.0625, Number(n.duration ?? SVP_BLICKS_PER_BEAT) / SVP_BLICKS_PER_BEAT),
         lyric: String(n.lyrics ?? n.lyric ?? 'la'),
       });
     }
@@ -363,6 +393,8 @@ export function parseSvp(text: string, filename = 'project.svp'): ImportedProjec
     pitchCurve: first?.pitchCurve || [],
     language: first?.language || 'en',
     tracks: importedTracks,
+    tempoEvents,
+    beatsPerBar,
   };
 }
 
@@ -845,10 +877,11 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
   const numTracks = view.getUint16(pos, false);
   pos += 2;
   const division = view.getUint16(pos, false);
-  const tpq = division > 0 ? division : 480;
+  const tpq = division > 0 && (division & 0x8000) === 0 ? division : 480;
   pos = 8 + headerLen;
 
-  let bpm = 120;
+  const rawTempoEvents: Array<{ tick: number; bpm: number }> = [];
+  let beatsPerBar = 4;
   const importedTracks: ImportedTrack[] = [];
   const decoder = new TextDecoder('utf-8', { fatal: false });
 
@@ -887,7 +920,14 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
         pos += len;
         if (metaType === 0x51 && len === 3) {
           const mpqn = (data[0] << 16) | (data[1] << 8) | data[2];
-          if (mpqn > 0) bpm = Math.round(60_000_000 / mpqn);
+          if (mpqn > 0) {
+            rawTempoEvents.push({
+              tick,
+              bpm: Math.max(40, Math.min(260, Math.round(60_000_000 / mpqn))),
+            });
+          }
+        } else if (metaType === 0x58 && len >= 2 && data[0] >= 1 && data[0] <= 12) {
+          beatsPerBar = data[0];
         } else if (metaType === 0x03) {
           const nameTxt = decoder.decode(data).trim();
           if (nameTxt && !trackName) trackName = nameTxt;
@@ -914,7 +954,7 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
                 id: nextNoteId('mid'),
                 pitch: Math.max(12, Math.min(108, noteNum)),
                 start: startTick / tpq,
-                duration: Math.max(0.125, (tick - startTick) / tpq),
+                duration: Math.max(0.0625, (tick - startTick) / tpq),
                 lyric: ly,
               });
             }
@@ -930,7 +970,7 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
               id: nextNoteId('mid'),
               pitch: Math.max(12, Math.min(108, noteNum)),
               start: startTick / tpq,
-              duration: Math.max(0.125, (tick - startTick) / tpq),
+              duration: Math.max(0.0625, (tick - startTick) / tpq),
               lyric: ly,
             });
           }
@@ -954,6 +994,21 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
     }
   }
 
+  // Sort & deduplicate tempo events; earliest event defines base BPM
+  rawTempoEvents.sort((a, b) => a.tick - b.tick);
+  const bpm = rawTempoEvents[0]?.bpm ?? 120;
+  const tempoEvents: TempoEvent[] = [];
+  for (const ev of rawTempoEvents) {
+    const beat = ev.tick / tpq;
+    if (beat <= 0.001) continue;
+    const prev = tempoEvents[tempoEvents.length - 1];
+    if (prev && Math.abs(prev.beat - beat) < 0.01) {
+      prev.bpm = ev.bpm;
+    } else if (!prev || prev.bpm !== ev.bpm) {
+      tempoEvents.push({ id: nextNoteId('tmp'), beat: Number(beat.toFixed(3)), bpm: ev.bpm });
+    }
+  }
+
   const first = importedTracks[0];
   return {
     format: 'MIDI (.mid)',
@@ -963,6 +1018,8 @@ export function parseMidiBuffer(buffer: ArrayBuffer, filename = 'track.mid'): Im
     pitchCurve: [],
     language: first?.language || 'en',
     tracks: importedTracks,
+    tempoEvents,
+    beatsPerBar,
   };
 }
 
@@ -1021,6 +1078,8 @@ export async function importProjectFile(file: File): Promise<ImportedProject> {
         pitchCurve: first?.pitchCurve || [],
         language: first?.language || parsed.language || 'en',
         tracks: importedTracks,
+        tempoEvents: Array.isArray(parsed.tempoEvents) ? parsed.tempoEvents : undefined,
+        beatsPerBar: typeof parsed.beatsPerBar === 'number' ? parsed.beatsPerBar : undefined,
       };
     }
     if (Array.isArray(parsed?.notes)) {
