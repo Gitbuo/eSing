@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AudioWaveform,
+  ChevronLeft,
+  ChevronRight,
   Eraser,
   LayoutGrid,
   MousePointer2,
@@ -14,7 +16,7 @@ import {
   Square,
   TrendingUp,
 } from 'lucide-react';
-import { ArrangerStrip, type ArrangerTrackId } from './components/ArrangerStrip';
+import { ArrangerStrip } from './components/ArrangerStrip';
 import { MenuBar } from './components/MenuBar';
 import { MixerConsole } from './components/MixerConsole';
 import { PianoRoll } from './components/PianoRoll';
@@ -36,12 +38,13 @@ import {
   type ExportFormatId,
 } from './lib/svsFormats';
 import {
+  getMaxBeatsUnderOneHour,
   LANGUAGE_OPTIONS,
   nextNoteId,
   SCALE_LABELS,
   snapMidiToScale,
   SONG_PRESETS,
-  type BackingChord,
+  TRACK_COLORS,
   type PianoRollTool,
   type PitchPoint,
   type ScaleId,
@@ -49,11 +52,39 @@ import {
   type SvsLanguageCode,
   type SvsNote,
   type SvsParams,
+  type SvsTrack,
 } from './lib/svsTypes';
 
 type EditorTab = 'musical' | 'voice' | 'style';
 
 const DEFAULT_PRESET = SONG_PRESETS.find((p) => p.id === 'twinkle') || SONG_PRESETS[0];
+
+function createTrackFromPreset(
+  name: string,
+  color: string,
+  notes: SvsNote[],
+  pitchCurve: PitchPoint[],
+  lyricsText: string,
+  language: SvsLanguageCode
+): SvsTrack {
+  return {
+    id: nextNoteId('trk'),
+    name,
+    color,
+    notes: notes.map((n) => ({ ...n })),
+    pitchCurve: pitchCurve.map((p) => ({ ...p })),
+    lyricsText,
+    muted: false,
+    solo: false,
+    volume: 0.85,
+    pan: 0,
+    language,
+    mode: 'formant',
+    formantShift: 3.2,
+    octaveShift: 0,
+    styleId: 'bright-air',
+  };
+}
 
 function formatLedCounter(beat: number): string {
   const bar = Math.floor(beat / 4) + 1;
@@ -73,10 +104,7 @@ function triggerDownload(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1200);
 }
 
-function generateRandomMelody(scale: ScaleId, totalBeats: number, lyrics: string): {
-  notes: SvsNote[];
-  chords: BackingChord[];
-} {
+function generateRandomMelody(scale: ScaleId, totalBeats: number, lyrics: string): SvsNote[] {
   const words = lyrics.trim().split(/\s+/).filter(Boolean);
   const pool =
     scale === 'a_minor'
@@ -104,41 +132,40 @@ function generateRandomMelody(scale: ScaleId, totalBeats: number, lyrics: string
     if (Math.random() < 0.14 && cursor < totalBeats - 1) cursor += 0.5;
     idx += 1;
   }
-  const base =
-    scale === 'a_minor'
-      ? [[45, 48, 52], [41, 45, 48], [48, 52, 55], [43, 47, 50]]
-      : [[48, 52, 55], [45, 48, 52], [41, 45, 48], [43, 47, 50]];
-  const chords: BackingChord[] = [];
-  for (let b = 0; b < totalBeats; b += 4) {
-    chords.push({ start: b, duration: 4, notes: base[(b / 4) % base.length] });
-  }
-  return { notes, chords };
+  return notes;
 }
+
+const INITIAL_TRACK = createTrackFromPreset(
+  'Main Vocal',
+  TRACK_COLORS[0],
+  DEFAULT_PRESET.notes,
+  DEFAULT_PRESET.pitchCurve ?? [],
+  DEFAULT_PRESET.lyricsText,
+  DEFAULT_PRESET.language
+);
 
 export default function App() {
   const [editorTab, setEditorTab] = useState<EditorTab>('musical');
-  const [partName, setPartName] = useState<string>('Main Vocal');
-  const [notes, setNotes] = useState<SvsNote[]>(DEFAULT_PRESET.notes);
-  const [chords, setChords] = useState<BackingChord[]>(DEFAULT_PRESET.chords);
-  const [lyricsLine, setLyricsLine] = useState<string>(DEFAULT_PRESET.lyricsText);
+  const [tracks, setTracks] = useState<SvsTrack[]>([INITIAL_TRACK]);
+  const [activeTrackId, setActiveTrackId] = useState<string>(INITIAL_TRACK.id);
   const [scale, setScale] = useState<ScaleId>(DEFAULT_PRESET.scale);
   const [tool, setTool] = useState<PianoRollTool>('select');
   const [quantize, setQuantize] = useState<number>(0.25);
-  const [selectedStyleId, setSelectedStyleId] = useState<string>('bright-air');
 
-  // Panel & overlay toggles matching Screenshots 1-5
+  // Panel & push/pull layout state (auto-fits viewport)
   const [showArranger, setShowArranger] = useState(true);
+  const [arrangerHeight, setArrangerHeight] = useState(() =>
+    typeof window !== 'undefined' && window.innerHeight < 720 ? 124 : 156
+  );
+  const [arrangerCollapsed, setArrangerCollapsed] = useState(false);
   const [showMixer, setShowMixer] = useState(true);
-  const [showInspector, setShowInspector] = useState(true);
+  const [showInspector, setShowInspector] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [inspectorWidth, setInspectorWidth] = useState(258);
   const [showPitchLane, setShowPitchLane] = useState(true);
   const [showPitchCurve, setShowPitchCurve] = useState(true);
   const [showWaveform, setShowWaveform] = useState(false);
-
-  // Track mute & solo toggles
-  const [vocalMuted, setVocalMuted] = useState(false);
-  const [harmonyMuted, setHarmonyMuted] = useState(false);
-  const [padMuted, setPadMuted] = useState(false);
-  const [soloTrack, setSoloTrack] = useState<ArrangerTrackId | null>(null);
 
   const [params, setParams] = useState<SvsParams>({
     mode: 'formant',
@@ -150,8 +177,8 @@ export default function App() {
     legato: 0.6,
     breathiness: 0.28,
     reverb: 0.45,
-    harmony: true,
-    backingPad: true,
+    harmony: false,
+    backingPad: false,
     robotMode: false,
     octaveShift: 0,
     volume: 0.85,
@@ -170,22 +197,86 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const selectedIdRef = useRef<string | null>(null);
+  const inspectorResizeRef = useRef<{ startX: number; startW: number } | null>(null);
   selectedIdRef.current = selectedNoteId;
 
-  const isVocalAudible = soloTrack ? soloTrack === 'vocal' : !vocalMuted;
-  const isHarmonyAudible = params.harmony && (soloTrack ? soloTrack === 'harmony' : !harmonyMuted);
-  const isPadAudible = params.backingPad && (soloTrack ? soloTrack === 'pad' : !padMuted);
+  const activeTrack = tracks.find((t) => t.id === activeTrackId) || tracks[0];
 
-  const effectiveParams: SvsParams = {
+  // Merged params reflecting the currently selected track for SingerPart & preview
+  const activeParams: SvsParams = {
     ...params,
-    volume: isVocalAudible ? params.volume : 0,
-    harmony: isHarmonyAudible,
-    backingPad: isPadAudible,
+    mode: activeTrack.mode,
+    language: activeTrack.language,
+    formantShift: activeTrack.formantShift,
+    octaveShift: activeTrack.octaveShift,
+    pitchCurve: activeTrack.pitchCurve,
+    harmony: false,
+    backingPad: false,
   };
 
-  const handleToggleSolo = (track: ArrangerTrackId) => {
-    setSoloTrack((cur) => (cur === track ? null : track));
-  };
+  const updateTrack = useCallback((id: string, patch: Partial<SvsTrack>) => {
+    setTracks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+  }, []);
+
+  const updateActiveTrack = useCallback(
+    (patch: Partial<SvsTrack>) => {
+      updateTrack(activeTrack.id, patch);
+    },
+    [activeTrack.id, updateTrack]
+  );
+
+  const handleToggleSolo = useCallback((id: string) => {
+    setTracks((prev) => prev.map((t) => (t.id === id ? { ...t, solo: !t.solo } : t)));
+  }, []);
+
+  const handleAddTrack = useCallback(() => {
+    const idx = tracks.length;
+    const color = TRACK_COLORS[idx % TRACK_COLORS.length];
+    const nextTrack = createTrackFromPreset(
+      `Track ${idx + 1}`,
+      color,
+      [],
+      [],
+      '',
+      activeTrack.language
+    );
+    setTracks((prev) => [...prev, nextTrack]);
+    setActiveTrackId(nextTrack.id);
+    setSelectedNoteId(null);
+    if (arrangerCollapsed) setArrangerCollapsed(false);
+  }, [tracks.length, activeTrack.language, arrangerCollapsed]);
+
+  const handleDuplicateTrack = useCallback(
+    (id: string) => {
+      const src = tracks.find((t) => t.id === id);
+      if (!src) return;
+      const color = TRACK_COLORS[tracks.length % TRACK_COLORS.length];
+      const copy: SvsTrack = {
+        ...src,
+        id: nextNoteId('trk'),
+        name: `${src.name} (Copy)`,
+        color,
+        notes: src.notes.map((n) => ({ ...n, id: nextNoteId('n') })),
+        pitchCurve: src.pitchCurve.map((p) => ({ ...p })),
+      };
+      setTracks((prev) => [...prev, copy]);
+      setActiveTrackId(copy.id);
+    },
+    [tracks]
+  );
+
+  const handleDeleteTrack = useCallback(
+    (id: string) => {
+      if (tracks.length <= 1) return;
+      const remaining = tracks.filter((t) => t.id !== id);
+      setTracks(remaining);
+      if (activeTrackId === id) {
+        setActiveTrackId(remaining[0].id);
+        setSelectedNoteId(null);
+      }
+    },
+    [tracks, activeTrackId]
+  );
 
   const flashToast = useCallback((msg: string) => {
     setStatusToast(msg);
@@ -204,14 +295,15 @@ export default function App() {
       handleStop();
       return;
     }
-    if (notes.length === 0) {
-      flashToast('No notes on the Piano Roll yet.');
+    const totalNotes = tracks.reduce((sum, t) => sum + t.notes.length, 0);
+    if (totalNotes === 0) {
+      flashToast('No notes on any track yet.');
       return;
     }
     setIsPlaying(true);
     const startAt = playheadBeat >= params.totalBeats - 0.25 ? 0 : playheadBeat;
     try {
-      const { usedFallback } = await svsAudioEngine.play(notes, chords, effectiveParams, {
+      const { usedFallback } = await svsAudioEngine.playTracks(tracks, params, {
         startBeat: startAt,
         loop,
         onBeat: (b) => setPlayheadBeat(b),
@@ -229,7 +321,7 @@ export default function App() {
       setIsPlaying(false);
       flashToast('Could not initialize Web Audio.');
     }
-  }, [isPlaying, handleStop, notes, chords, effectiveParams, params.totalBeats, playheadBeat, loop, flashToast]);
+  }, [isPlaying, handleStop, tracks, params, playheadBeat, loop, flashToast]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -241,7 +333,11 @@ export default function App() {
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIdRef.current) {
         e.preventDefault();
         const delId = selectedIdRef.current;
-        setNotes((prev) => prev.filter((n) => n.id !== delId));
+        setTracks((prev) =>
+          prev.map((t) =>
+            t.id === activeTrackId ? { ...t, notes: t.notes.filter((n) => n.id !== delId) } : t
+          )
+        );
         setSelectedNoteId(null);
       } else if (e.key === '1') setTool('select');
       else if (e.key === '2') setTool('draw');
@@ -250,12 +346,31 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handlePlayToggle]);
+  }, [handlePlayToggle, activeTrackId]);
 
   useEffect(() => () => svsAudioEngine.stop(), []);
 
+  // Automatically keep workspace panels proportional to the current screen size
+  useEffect(() => {
+    const handleResize = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      setArrangerHeight((h) => Math.max(88, Math.min(h, Math.floor(vh * 0.36))));
+      setInspectorWidth((w) => Math.max(220, Math.min(w, Math.floor(vw * 0.32))));
+      if (vw < 960) {
+        setShowInspector(false);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
   const handleApplyStyle = (style: StylePresetItem) => {
-    setSelectedStyleId(style.id);
+    updateActiveTrack({
+      styleId: style.id,
+      formantShift: style.formantShift,
+      octaveShift: style.octaveShift,
+    });
     setParams((prev) => ({
       ...prev,
       formantShift: style.formantShift,
@@ -265,7 +380,6 @@ export default function App() {
       reverb: style.reverb,
       robotMode: style.robotMode,
       octaveShift: style.octaveShift,
-      harmony: style.harmony,
       espeakBasePitch: style.espeakBasePitch,
     }));
   };
@@ -274,26 +388,28 @@ export default function App() {
     const found = SONG_PRESETS.find((p) => p.id === id);
     if (!found) return;
     handleStop();
-    setPartName(found.name);
-    setNotes(found.notes.map((n) => ({ ...n })));
-    setChords(found.chords.map((c) => ({ ...c })));
-    setLyricsLine(found.lyricsText);
+    updateActiveTrack({
+      name: found.name,
+      notes: found.notes.map((n) => ({ ...n })),
+      pitchCurve: found.pitchCurve ? [...found.pitchCurve] : [],
+      lyricsText: found.lyricsText,
+      language: found.language,
+    });
     setScale(found.scale);
     setParams((prev) => ({
       ...prev,
       bpm: found.bpm,
       totalBeats: found.totalBeats,
       language: found.language,
-      pitchCurve: found.pitchCurve ? [...found.pitchCurve] : [],
     }));
   };
 
   const handleNewProject = () => {
     handleStop();
-    setPartName('NewPart');
-    setNotes([]);
-    setLyricsLine('');
-    setParams((prev) => ({ ...prev, pitchCurve: [], totalBeats: 16 }));
+    const fresh = createTrackFromPreset('Track 1', TRACK_COLORS[0], [], [], '', 'en');
+    setTracks([fresh]);
+    setActiveTrackId(fresh.id);
+    setParams((prev) => ({ ...prev, totalBeats: 16 }));
     setSelectedNoteId(null);
     flashToast('Created new project.');
   };
@@ -302,46 +418,50 @@ export default function App() {
     try {
       handleStop();
       const proj = await importProjectFile(file);
+      const nextBpm = Math.max(60, Math.min(200, proj.bpm || 120));
+      const maxBeats = getMaxBeatsUnderOneHour(nextBpm);
       const maxEnd =
         proj.notes.length > 0 ? Math.max(...proj.notes.map((n) => n.start + n.duration)) : 16;
-      const nextBeats = Math.max(16, Math.min(128, Math.ceil(maxEnd / 4) * 4));
-      setNotes(proj.notes);
-      setPartName(proj.name);
-      if (proj.chords && proj.chords.length > 0) setChords(proj.chords);
-      setLyricsLine(proj.notes.map((n) => n.lyric).join(' '));
+      const nextBeats = Math.max(16, Math.min(maxBeats, Math.ceil(maxEnd / 4) * 4));
+      updateActiveTrack({
+        name: proj.name,
+        notes: proj.notes.filter((n) => n.start < maxBeats),
+        lyricsText: proj.notes.map((n) => n.lyric).join(' '),
+        language: proj.language || activeTrack.language,
+        pitchCurve: proj.pitchCurve || [],
+      });
       setParams((prev) => ({
         ...prev,
-        bpm: Math.max(60, Math.min(200, proj.bpm || 120)),
-        totalBeats: nextBeats,
-        language: proj.language || prev.language,
-        pitchCurve: proj.pitchCurve || [],
+        bpm: nextBpm,
+        totalBeats: Math.max(Math.min(prev.totalBeats, maxBeats), nextBeats),
       }));
-      flashToast(`Imported ${proj.format} (${proj.notes.length} notes).`);
+      flashToast(`Imported ${proj.format} (${proj.notes.length} notes) to "${activeTrack.name}".`);
     } catch (err) {
       flashToast(err instanceof Error ? err.message : 'Failed to read project file.');
     }
   };
 
   const handleExportProject = (format: ExportFormatId) => {
-    const safe = partName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'esing';
+    const safe = activeTrack.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'esing';
+    const { notes, pitchCurve, name, language } = activeTrack;
     if (format === 'ust') {
-      triggerDownload(new Blob([exportUst(notes, params.bpm, partName)], { type: 'text/plain;charset=utf-8' }), `${safe}.ust`);
+      triggerDownload(new Blob([exportUst(notes, params.bpm, name)], { type: 'text/plain;charset=utf-8' }), `${safe}.ust`);
     } else if (format === 'ustx') {
-      triggerDownload(new Blob([exportUstx(notes, params.bpm, params.pitchCurve, partName)], { type: 'text/yaml;charset=utf-8' }), `${safe}.ustx`);
+      triggerDownload(new Blob([exportUstx(notes, params.bpm, pitchCurve, name)], { type: 'text/yaml;charset=utf-8' }), `${safe}.ustx`);
     } else if (format === 'svp') {
-      triggerDownload(new Blob([exportSvp(notes, params.bpm, params.pitchCurve, partName)], { type: 'application/json' }), `${safe}.svp`);
+      triggerDownload(new Blob([exportSvp(notes, params.bpm, pitchCurve, name)], { type: 'application/json' }), `${safe}.svp`);
     } else if (format === 'vsqx') {
-      triggerDownload(new Blob([exportVsqx(notes, params.bpm, partName)], { type: 'application/xml' }), `${safe}.vsqx`);
+      triggerDownload(new Blob([exportVsqx(notes, params.bpm, name)], { type: 'application/xml' }), `${safe}.vsqx`);
     } else if (format === 'vpr') {
-      triggerDownload(new Blob([exportVpr(notes, params.bpm, partName)], { type: 'application/json' }), `${safe}.vpr`);
+      triggerDownload(new Blob([exportVpr(notes, params.bpm, name)], { type: 'application/json' }), `${safe}.vpr`);
     } else if (format === 'musicxml') {
-      triggerDownload(new Blob([exportMusicXml(notes, params.bpm, partName)], { type: 'application/xml' }), `${safe}.musicxml`);
+      triggerDownload(new Blob([exportMusicXml(notes, params.bpm, name)], { type: 'application/xml' }), `${safe}.musicxml`);
     } else if (format === 'mid') {
-      triggerDownload(exportMidiBlob(notes, params.bpm, params.pitchCurve), `${safe}.mid`);
+      triggerDownload(exportMidiBlob(notes, params.bpm, pitchCurve), `${safe}.mid`);
     } else if (format === 'esing') {
       triggerDownload(
         new Blob(
-          [JSON.stringify({ version: 1, name: partName, bpm: params.bpm, language: params.language, notes, chords, pitchCurve: params.pitchCurve }, null, 2)],
+          [JSON.stringify({ version: 2, name, bpm: params.bpm, language, notes, pitchCurve, tracks }, null, 2)],
           { type: 'application/json' }
         ),
         `${safe}.esing.json`
@@ -351,13 +471,14 @@ export default function App() {
   };
 
   const handleExportWav = async () => {
-    if (notes.length === 0 || isExporting) return;
+    const totalNotes = tracks.reduce((sum, t) => sum + t.notes.length, 0);
+    if (totalNotes === 0 || isExporting) return;
     setIsExporting(true);
     try {
-      const blob = await svsAudioEngine.renderWav(notes, chords, effectiveParams, (s) => {
+      const blob = await svsAudioEngine.renderTracksWav(tracks, params, (s) => {
         if (s) setStatusToast(s);
       });
-      triggerDownload(blob, `${partName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'esing'}.wav`);
+      triggerDownload(blob, `${activeTrack.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'esing'}.wav`);
       flashToast('Exported Audio Mixdown (.wav)');
     } catch {
       flashToast('Failed to render WAV.');
@@ -367,22 +488,44 @@ export default function App() {
   };
 
   const handleAssignLyrics = () => {
-    const tokens = lyricsLine.trim().replace(/[.,!?;:"()]/g, ' ').split(/\s+/).filter(Boolean);
-    if (tokens.length === 0 || notes.length === 0) return;
-    setNotes((prev) =>
-      [...prev]
-        .sort((a, b) => a.start - b.start)
-        .map((n, i) => ({ ...n, lyric: tokens[i % tokens.length] }))
-    );
+    const tokens = activeTrack.lyricsText.trim().replace(/[.,!?;:"()]/g, ' ').split(/\s+/).filter(Boolean);
+    if (tokens.length === 0 || activeTrack.notes.length === 0) return;
+    const updatedNotes = [...activeTrack.notes]
+      .sort((a, b) => a.start - b.start)
+      .map((n, i) => ({ ...n, lyric: tokens[i % tokens.length] }));
+    updateActiveTrack({ notes: updatedNotes });
     flashToast(`Assigned ${tokens.length} syllables.`);
   };
 
   const handleRandomMelody = () => {
     handleStop();
-    const res = generateRandomMelody(scale, params.totalBeats, lyricsLine);
-    setNotes(res.notes);
-    setChords(res.chords);
+    const nextNotes = generateRandomMelody(scale, params.totalBeats, activeTrack.lyricsText);
+    updateActiveTrack({ notes: nextNotes });
     flashToast('Generated random melody.');
+  };
+
+  const startInspectorResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    inspectorResizeRef.current = { startX: e.clientX, startW: inspectorWidth };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const moveInspectorResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!inspectorResizeRef.current) return;
+    // Dragging left increases right-sidebar width
+    const next = inspectorResizeRef.current.startW + (inspectorResizeRef.current.startX - e.clientX);
+    const maxW = Math.min(420, Math.floor(window.innerWidth * 0.36));
+    setInspectorWidth(Math.max(220, Math.min(maxW, next)));
+  };
+
+  const endInspectorResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!inspectorResizeRef.current) return;
+    inspectorResizeRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore release errors
+    }
   };
 
   const toolButtonClass = (active: boolean, activeColor = 'bg-[#1D72A8] border-[#4AB3F4] text-white') =>
@@ -391,7 +534,7 @@ export default function App() {
     }`;
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#1B1B1B] text-[#E5E7EB]">
+    <div className="h-[100dvh] w-full overflow-hidden flex flex-col bg-[#1B1B1B] text-[#E5E7EB]">
       <input
         ref={fileInputRef}
         type="file"
@@ -414,10 +557,10 @@ export default function App() {
         onRandomMelody={handleRandomMelody}
         onClearNotes={() => {
           handleStop();
-          setNotes([]);
+          updateActiveTrack({ notes: [] });
           setSelectedNoteId(null);
         }}
-        onClearPitch={() => setParams((p) => ({ ...p, pitchCurve: [] }))}
+        onClearPitch={() => updateActiveTrack({ pitchCurve: [] })}
         onPlayToggle={handlePlayToggle}
         onStop={handleStop}
         onToggleLoop={() => setLoop((v) => !v)}
@@ -433,10 +576,9 @@ export default function App() {
         onToggleWaveform={() => setShowWaveform((v) => !v)}
       />
 
-      {/* Row 2: Transport Bar (Screenshot 1 & 5) */}
+      {/* Row 2: Transport Bar */}
       <div className="h-12 shrink-0 bg-[#252525] border-b border-[#0E0E0E] px-3 flex items-center justify-between gap-4 select-none overflow-x-auto">
         <div className="flex items-center gap-4 shrink-0">
-          {/* TOOL bracket */}
           <div className="flex flex-col gap-0.5">
             <div className="v-bracket-label">TOOL</div>
             <div className="v-group-frame flex items-center gap-1">
@@ -471,7 +613,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* CONTROL bracket */}
           <div className="flex flex-col gap-0.5">
             <div className="v-bracket-label">CONTROL</div>
             <div className="v-group-frame flex items-center gap-1">
@@ -496,7 +637,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Authentic Cyan LED Digital Counter */}
           <div className="h-9 bg-[#121212] border border-[#3E3E3E] rounded-[2px] px-3 flex items-center gap-4 shrink-0">
             <span className="font-mono text-base font-medium tracking-wider text-[#29B6F6] tabular-nums">
               {formatLedCounter(playheadBeat)}
@@ -508,10 +648,15 @@ export default function App() {
                 max={200}
                 value={params.bpm}
                 onChange={(e) =>
-                  setParams((p) => ({
-                    ...p,
-                    bpm: Math.max(60, Math.min(200, Number(e.target.value) || 120)),
-                  }))
+                  setParams((p) => {
+                    const nextBpm = Math.max(60, Math.min(200, Number(e.target.value) || 120));
+                    const maxBeats = getMaxBeatsUnderOneHour(nextBpm);
+                    return {
+                      ...p,
+                      bpm: nextBpm,
+                      totalBeats: Math.min(p.totalBeats, maxBeats),
+                    };
+                  })
                 }
                 aria-label="Tempo BPM"
                 className="w-10 bg-transparent text-center font-mono text-xs text-[#29B6F6] focus:outline-none tabular-nums"
@@ -531,12 +676,11 @@ export default function App() {
           )}
         </div>
 
-        {/* Right Panel Toggles */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setShowArranger((v) => !v)}
-            title="Toggle Track Arranger"
+            title="Toggle Track Panel"
             className={toolButtonClass(showArranger)}
           >
             <LayoutGrid className="w-3.5 h-3.5" />
@@ -560,37 +704,37 @@ export default function App() {
         </div>
       </div>
 
-      {/* Main Middle Area: (Arranger + Musical Editor) | Right SingerPart Inspector */}
+      {/* Main Middle Area: (OpenUtau Track Arranger + Musical Editor) | Push/Pull Splitter | SingerPart Inspector */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Left Main Workspace */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           {showArranger && (
             <ArrangerStrip
-              notes={notes}
-              chords={chords}
+              tracks={tracks}
+              activeTrackId={activeTrack.id}
               totalBeats={params.totalBeats}
-              partName={partName}
+              bpm={params.bpm}
               playheadBeat={playheadBeat}
               activeNoteId={activeNoteId}
               selectedNoteId={selectedNoteId}
-              harmonyEnabled={params.harmony}
-              backingEnabled={params.backingPad}
-              vocalMuted={vocalMuted}
-              harmonyMuted={harmonyMuted}
-              padMuted={padMuted}
-              soloTrack={soloTrack}
-              onToggleVocalMute={() => setVocalMuted((v) => !v)}
-              onToggleHarmonyMute={() => setHarmonyMuted((v) => !v)}
-              onTogglePadMute={() => setPadMuted((v) => !v)}
+              height={arrangerHeight}
+              collapsed={arrangerCollapsed}
+              onHeightChange={setArrangerHeight}
+              onToggleCollapsed={() => setArrangerCollapsed((c) => !c)}
+              onSelectTrack={(id) => {
+                setActiveTrackId(id);
+                setSelectedNoteId(null);
+              }}
+              onAddTrack={handleAddTrack}
+              onDuplicateTrack={handleDuplicateTrack}
+              onDeleteTrack={handleDeleteTrack}
+              onUpdateTrack={updateTrack}
               onToggleSolo={handleToggleSolo}
-              onToggleHarmony={() => setParams((p) => ({ ...p, harmony: !p.harmony }))}
-              onToggleBacking={() => setParams((p) => ({ ...p, backingPad: !p.backingPad }))}
               onTotalBeatsChange={(beats) => setParams((p) => ({ ...p, totalBeats: beats }))}
               onSeekBeat={(b) => setPlayheadBeat(b)}
             />
           )}
 
-          {/* Editor Tabs: MUSICAL EDITOR | VOICE | STYLE (Screenshots 1-4) */}
+          {/* Editor Tabs */}
           <div className="h-7 bg-[#1F1F1F] border-b border-[#111111] flex items-end px-2 gap-1 shrink-0 select-none">
             {[
               { id: 'musical' as const, label: 'MUSICAL EDITOR' },
@@ -607,13 +751,18 @@ export default function App() {
                     : 'bg-[#1A1A1A] border-[#2C2C2C] text-[#8E8E8E] hover:text-[#CCCCCC]'
                 }`}
               >
-                {editorTab === t.id && <span className="w-1.5 h-1.5 bg-[#2395D8]" />}
+                {editorTab === t.id && (
+                  <span className="w-1.5 h-1.5" style={{ backgroundColor: activeTrack.color }} />
+                )}
                 <span>{t.label}</span>
               </button>
             ))}
+            <span className="ml-auto mb-1 text-[9px] font-mono text-[#737373] truncate max-w-[200px]">
+              Editing: <span className="text-[#D4D4D4]">{activeTrack.name}</span>
+            </span>
           </div>
 
-          {/* Editor Contextual Toolbar (Matches Screenshots 1-4 exactly!) */}
+          {/* Editor Contextual Toolbar */}
           <div className="h-11 shrink-0 bg-[#2B2B2B] border-b border-[#111111] px-3 flex items-center gap-4 overflow-x-auto select-none">
             <div className="flex flex-col gap-0.5 shrink-0">
               <div className="v-bracket-label">TOOL</div>
@@ -643,7 +792,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowWaveform((v) => !v)}
-                  title="Toggle Waveform Overlay (Screenshot 2)"
+                  title="Toggle Waveform Overlay"
                   className={toolButtonClass(showWaveform)}
                 >
                   <AudioWaveform className="w-3.5 h-3.5" />
@@ -651,7 +800,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowPitchLane((v) => !v)}
-                  title="Toggle Parameter Lane (Screenshot 4)"
+                  title="Toggle Parameter Lane"
                   className={toolButtonClass(showPitchLane)}
                 >
                   <Sliders className="w-3 h-3" />
@@ -671,8 +820,12 @@ export default function App() {
               <div className="v-bracket-label">VOICE</div>
               <select
                 aria-label="Voice language"
-                value={params.language}
-                onChange={(e) => setParams((p) => ({ ...p, language: e.target.value as SvsLanguageCode }))}
+                value={activeTrack.language}
+                onChange={(e) => {
+                  const lang = e.target.value as SvsLanguageCode;
+                  updateActiveTrack({ language: lang });
+                  setParams((p) => ({ ...p, language: lang }));
+                }}
                 className="h-6 bg-[#171717] border border-[#3E3E3E] rounded-[2px] px-2 text-[10px] text-white focus:border-[#2395D8] focus:outline-none"
               >
                 {LANGUAGE_OPTIONS.map((l) => (
@@ -687,7 +840,7 @@ export default function App() {
               <div className="v-bracket-label">STYLE</div>
               <select
                 aria-label="Style preset"
-                value={selectedStyleId}
+                value={activeTrack.styleId}
                 onChange={(e) => {
                   const s = STYLE_PRESETS.find((x) => x.id === e.target.value);
                   if (s) handleApplyStyle(s);
@@ -706,21 +859,21 @@ export default function App() {
               <div className="v-bracket-label">PART NAME</div>
               <input
                 type="text"
-                value={partName}
-                onChange={(e) => setPartName(e.target.value)}
+                value={activeTrack.name}
+                onChange={(e) => updateActiveTrack({ name: e.target.value })}
                 className="h-6 bg-[#171717] border border-[#3E3E3E] rounded-[2px] px-2 text-[10px] text-white focus:border-[#2395D8] focus:outline-none"
               />
             </div>
           </div>
 
-          {/* Active Editor Tab Viewport */}
+          {/* Active Editor Viewport */}
           {editorTab === 'musical' ? (
             <PianoRoll
-              notes={notes}
-              pitchCurve={params.pitchCurve}
+              notes={activeTrack.notes}
+              pitchCurve={activeTrack.pitchCurve}
               totalBeats={params.totalBeats}
               scale={scale}
-              language={params.language}
+              language={activeTrack.language}
               tool={tool}
               quantize={quantize}
               showPitchCurve={showPitchCurve}
@@ -734,21 +887,23 @@ export default function App() {
               onSelectNote={setSelectedNoteId}
               onCreateNote={(pitch, start, duration) => {
                 const n: SvsNote = { id: nextNoteId('n'), pitch, start, duration, lyric: 'la' };
-                setNotes((prev) => [...prev, n]);
+                updateActiveTrack({ notes: [...activeTrack.notes, n] });
                 setSelectedNoteId(n.id);
               }}
               onUpdateNote={(id, patch) =>
-                setNotes((prev) => prev.map((n) => (n.id === id ? { ...n, ...patch } : n)))
+                updateActiveTrack({
+                  notes: activeTrack.notes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
+                })
               }
               onDeleteNote={(id) => {
-                setNotes((prev) => prev.filter((n) => n.id !== id));
+                updateActiveTrack({ notes: activeTrack.notes.filter((n) => n.id !== id) });
                 if (selectedNoteId === id) setSelectedNoteId(null);
               }}
               onUpdatePitchCurve={(curve: PitchPoint[]) =>
-                setParams((p) => ({ ...p, pitchCurve: curve }))
+                updateActiveTrack({ pitchCurve: curve })
               }
               onPreviewPitch={(pitch, lyric) =>
-                svsAudioEngine.previewNote(pitch, lyric || 'la', effectiveParams)
+                svsAudioEngine.previewNote(pitch, lyric || 'la', activeParams)
               }
               onSeekBeat={(b) => setPlayheadBeat(b)}
               onDropFile={handleImportFile}
@@ -756,13 +911,15 @@ export default function App() {
           ) : editorTab === 'voice' ? (
             <div className="flex-1 bg-[#222222] p-6 overflow-y-auto v-scroll">
               <div className="max-w-xl space-y-5">
-                <h2 className="text-sm font-semibold text-white">Voice &amp; Language Settings</h2>
+                <h2 className="text-sm font-semibold text-white">
+                  Voice &amp; Language Settings — {activeTrack.name}
+                </h2>
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => setParams((p) => ({ ...p, mode: 'formant' as SvsEngineMode }))}
+                    onClick={() => updateActiveTrack({ mode: 'formant' as SvsEngineMode })}
                     className={`p-3 border rounded-[2px] text-left ${
-                      params.mode === 'formant'
+                      activeTrack.mode === 'formant'
                         ? 'bg-[#173E58] border-[#29B6F6] text-white'
                         : 'bg-[#1A1A1A] border-[#3C3C3C] text-[#A3A3A3]'
                     }`}
@@ -774,9 +931,9 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setParams((p) => ({ ...p, mode: 'espeak' as SvsEngineMode }))}
+                    onClick={() => updateActiveTrack({ mode: 'espeak' as SvsEngineMode })}
                     className={`p-3 border rounded-[2px] text-left ${
-                      params.mode === 'espeak'
+                      activeTrack.mode === 'espeak'
                         ? 'bg-[#4E3810] border-[#FBBF24] text-white'
                         : 'bg-[#1A1A1A] border-[#3C3C3C] text-[#A3A3A3]'
                     }`}
@@ -810,8 +967,8 @@ export default function App() {
                   <div className="flex gap-2">
                     <input
                       type="text"
-                      value={lyricsLine}
-                      onChange={(e) => setLyricsLine(e.target.value)}
+                      value={activeTrack.lyricsText}
+                      onChange={(e) => updateActiveTrack({ lyricsText: e.target.value })}
                       className="flex-1 h-8 bg-[#171717] border border-[#3E3E3E] rounded-[2px] px-2.5 text-xs text-white"
                     />
                     <button
@@ -834,7 +991,7 @@ export default function App() {
                     type="button"
                     onClick={() => handleApplyStyle(s)}
                     className={`p-3 border rounded-[2px] text-left transition-colors ${
-                      selectedStyleId === s.id
+                      activeTrack.styleId === s.id
                         ? 'bg-[#173E58] border-[#29B6F6] text-white'
                         : 'bg-[#1A1A1A] border-[#3C3C3C] text-[#D4D4D4] hover:border-[#666666]'
                     }`}
@@ -848,43 +1005,85 @@ export default function App() {
           )}
         </div>
 
-        {/* Right Sidebar: SingerPart Inspector (renamed from AI PART in Screenshot 5!) */}
-        {showInspector && (
-          <SingerPartPanel
-            partName={partName}
-            onPartNameChange={setPartName}
-            params={params}
-            selectedStyleId={selectedStyleId}
-            lyricsLine={lyricsLine}
-            onLyricsLineChange={setLyricsLine}
-            onAssignLyrics={handleAssignLyrics}
-            onApplyStyle={handleApplyStyle}
-            onUpdateParams={(patch) => setParams((p) => ({ ...p, ...patch }))}
-            onModeChange={(mode) => {
-              if (isPlaying) handleStop();
-              setParams((p) => ({ ...p, mode }));
-            }}
-            onClose={() => setShowInspector(false)}
-          />
+        {/* Vertical Push/Pull Splitter for SingerPart Inspector */}
+        {showInspector ? (
+          <>
+            <div
+              onPointerDown={startInspectorResize}
+              onPointerMove={moveInspectorResize}
+              onPointerUp={endInspectorResize}
+              onPointerCancel={endInspectorResize}
+              className="w-[8px] shrink-0 bg-[#1B1B1B] hover:bg-[#24323D] border-l border-r border-[#111111] flex flex-col items-center justify-center gap-1 cursor-col-resize group transition-colors select-none"
+              title="Drag left/right to resize SingerPart"
+            >
+              <div className="h-10 w-[3px] rounded-full bg-[#404040] group-hover:bg-[#2395D8] transition-colors" />
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowInspector(false);
+                }}
+                className="w-[8px] py-1 inline-flex items-center justify-center text-[#737373] hover:text-white"
+                title="Collapse SingerPart"
+                aria-label="Collapse SingerPart"
+              >
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
+            <div className="shrink-0 flex" style={{ width: `${inspectorWidth}px` }}>
+              <SingerPartPanel
+                partName={activeTrack.name}
+                onPartNameChange={(name) => updateActiveTrack({ name })}
+                params={activeParams}
+                selectedStyleId={activeTrack.styleId}
+                lyricsLine={activeTrack.lyricsText}
+                onLyricsLineChange={(text) => updateActiveTrack({ lyricsText: text })}
+                onAssignLyrics={handleAssignLyrics}
+                onApplyStyle={handleApplyStyle}
+                onUpdateParams={(patch) => {
+                  const trackPatch: Partial<SvsTrack> = {};
+                  if (patch.language !== undefined) trackPatch.language = patch.language;
+                  if (patch.formantShift !== undefined) trackPatch.formantShift = patch.formantShift;
+                  if (patch.octaveShift !== undefined) trackPatch.octaveShift = patch.octaveShift;
+                  if (Object.keys(trackPatch).length > 0) updateActiveTrack(trackPatch);
+                  setParams((p) => ({ ...p, ...patch }));
+                }}
+                onModeChange={(mode) => {
+                  if (isPlaying) handleStop();
+                  updateActiveTrack({ mode });
+                }}
+                onClose={() => setShowInspector(false)}
+              />
+            </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowInspector(true)}
+            className="w-5 shrink-0 bg-[#1F1F1F] hover:bg-[#2B2B2B] border-l border-[#111111] flex items-center justify-center text-[#9CA3AF] hover:text-white select-none"
+            title="Expand SingerPart"
+            aria-label="Expand SingerPart"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
         )}
       </div>
 
-      {/* Bottom Dock: Mixer Console (Screenshot 5) */}
+      {/* Bottom Dock: OpenUtau-aligned Track Mixer Console (no Harmony / Chord Pad) */}
       {showMixer && (
         <MixerConsole
+          tracks={tracks}
+          activeTrackId={activeTrack.id}
           masterVolume={params.volume}
-          harmonyEnabled={params.harmony}
-          backingEnabled={params.backingPad}
-          vocalMuted={vocalMuted}
-          harmonyMuted={harmonyMuted}
-          padMuted={padMuted}
           isPlaying={isPlaying}
+          onSelectTrack={(id) => {
+            setActiveTrackId(id);
+            setSelectedNoteId(null);
+          }}
+          onUpdateTrack={updateTrack}
+          onToggleSolo={handleToggleSolo}
           onMasterVolumeChange={(v) => setParams((p) => ({ ...p, volume: v }))}
-          onToggleHarmony={() => setParams((p) => ({ ...p, harmony: !p.harmony }))}
-          onToggleBacking={() => setParams((p) => ({ ...p, backingPad: !p.backingPad }))}
-          onToggleVocalMute={() => setVocalMuted((v) => !v)}
-          onToggleHarmonyMute={() => setHarmonyMuted((v) => !v)}
-          onTogglePadMute={() => setPadMuted((v) => !v)}
         />
       )}
     </div>

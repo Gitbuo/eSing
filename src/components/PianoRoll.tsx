@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { textToIpa } from '../lib/ipaConverter';
 import {
   isBlackKey,
@@ -41,9 +41,9 @@ interface PianoRollProps {
 }
 
 const KEY_WIDTH = 62;
-const ROW_HEIGHT = 22;
-const BEAT_WIDTH = 72;
-const LANE_HEIGHT = 86;
+const ROW_HEIGHT = 20;
+const BEAT_WIDTH = 64;
+const LANE_HEIGHT = 82;
 const MAX_BEND = 6;
 
 interface DragNoteState {
@@ -154,8 +154,40 @@ export function PianoRoll({
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
   const [hoveredKey, setHoveredKey] = useState<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [viewBounds, setViewBounds] = useState({ left: 0, width: 1200 });
+  const hasAutoScrolledRef = useRef(false);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const sync = () => setViewBounds({ left: el.scrollLeft, width: el.clientWidth || 1200 });
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Auto-center vertically on the track's melody (or C4) across the full C0-C8 keyboard
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const targetMidi =
+      notes.length > 0
+        ? Math.round(notes.reduce((sum, n) => sum + n.pitch, 0) / notes.length)
+        : 60; // C4
+    const centerY = (MAX_MIDI - targetMidi) * ROW_HEIGHT;
+    const scrollTarget = Math.max(0, centerY - el.clientHeight * 0.42);
+    if (!hasAutoScrolledRef.current || el.scrollTop === 0) {
+      el.scrollTop = scrollTarget;
+      hasAutoScrolledRef.current = true;
+    }
+  }, [notes.length > 0 ? notes[0]?.id : 'empty']);
 
   const snapStep = quantize > 0 ? quantize : 0.125;
+
+  const visStartBeat = Math.max(0, Math.floor((viewBounds.left - KEY_WIDTH) / BEAT_WIDTH) - 4);
+  const visEndBeat = Math.min(totalBeats, Math.ceil((viewBounds.left + viewBounds.width) / BEAT_WIDTH) + 4);
 
   const pitches = useMemo(() => {
     const arr: number[] = [];
@@ -181,11 +213,15 @@ export function PianoRoll({
     return map;
   }, [notes, language]);
 
-  // Continuous VOCALOID-style orange pitch line across notes
+  const visibleNotes = useMemo(
+    () => notes.filter((n) => n.start + n.duration >= visStartBeat && n.start <= visEndBeat),
+    [notes, visStartBeat, visEndBeat]
+  );
+
+  // Continuous VOCALOID-style orange pitch line across visible notes
   const pitchCurvePath = useMemo(() => {
-    if (!showPitchCurve) return '';
-    const sorted = [...notes].sort((a, b) => a.start - b.start);
-    if (sorted.length === 0) return '';
+    if (!showPitchCurve || visibleNotes.length === 0) return '';
+    const sorted = [...visibleNotes].sort((a, b) => a.start - b.start);
     const segments: string[] = [];
 
     for (let i = 0; i < sorted.length; i++) {
@@ -227,7 +263,7 @@ export function PianoRoll({
       segments.push(pts.join(' '));
     }
     return segments.join(' ');
-  }, [notes, pitchCurve, vibrato, legato, showPitchCurve]);
+  }, [visibleNotes, pitchCurve, vibrato, legato, showPitchCurve]);
 
   const lanePath = useMemo(() => {
     if (pitchCurve.length === 0) return '';
@@ -236,14 +272,23 @@ export function PianoRoll({
     const parts: string[] = [];
     for (let i = 0; i < pitchCurve.length; i++) {
       const p = pitchCurve[i];
+      if (p.beat < visStartBeat - 2 || p.beat > visEndBeat + 2) continue;
       const prev = i > 0 ? pitchCurve[i - 1] : null;
       const x = p.beat * BEAT_WIDTH;
       const y = midY - p.offset * scaleY;
-      const isBreak = !prev || p.beat - prev.beat > 0.75;
+      const isBreak = !prev || p.beat - prev.beat > 0.75 || parts.length === 0;
       parts.push(`${isBreak ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`);
     }
     return parts.join(' ');
-  }, [pitchCurve]);
+  }, [pitchCurve, visStartBeat, visEndBeat]);
+
+  const visibleRulerBeats = useMemo(() => {
+    const out: number[] = [];
+    const start = Math.max(0, Math.floor(visStartBeat));
+    const end = Math.min(totalBeats - 1, Math.ceil(visEndBeat));
+    for (let b = start; b <= end; b++) out.push(b);
+    return out;
+  }, [visStartBeat, visEndBeat, totalBeats]);
 
   const getNearestNotePitch = (beat: number, fallback: number) => {
     const active = notes.find((n) => beat >= n.start && beat <= n.start + n.duration);
@@ -450,6 +495,11 @@ export function PianoRoll({
       )}
 
       <div
+        ref={scrollContainerRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          setViewBounds({ left: el.scrollLeft, width: el.clientWidth || 1200 });
+        }}
         className="flex-1 overflow-auto v-scroll"
         onPointerUp={handleGridPointerUp}
         onPointerCancel={handleGridPointerUp}
@@ -457,11 +507,13 @@ export function PianoRoll({
         <div className="relative" style={{ width: KEY_WIDTH + gridWidth, height: totalHeight }}>
           {/* Top-left corner */}
           <div
-            className="sticky top-0 left-0 z-30 bg-[#2A2A2A] border-b border-r border-[#111111]"
+            className="sticky top-0 left-0 z-30 bg-[#2A2A2A] border-b border-r border-[#111111] flex items-center justify-center text-[8px] font-mono text-[#8A8A8A]"
             style={{ width: KEY_WIDTH, height: 20 }}
-          />
+          >
+            C0–C8
+          </div>
 
-          {/* Authentic Sky-Blue VOCALOID5/6 Measure Ruler */}
+          {/* Authentic Sky-Blue VOCALOID5/6 Measure Ruler (window-culled for 1-hour tracks) */}
           <div
             onClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
@@ -475,12 +527,12 @@ export function PianoRoll({
               height: 20,
             }}
           >
-            {Array.from({ length: totalBeats }).map((_, beat) => {
+            {visibleRulerBeats.map((beat) => {
               const isBar = beat % 4 === 0;
               return (
                 <div
                   key={beat}
-                  className={`absolute top-0 bottom-0 flex items-center pl-1 text-[10px] font-mono tabular-nums ${
+                  className={`absolute top-0 bottom-0 flex items-center pl-1 text-[10px] font-mono tabular-nums pointer-events-none ${
                     isBar
                       ? 'border-l border-[#2D4F69] text-[#0F2433] font-bold'
                       : 'border-l border-[#558CB5] text-[#1A3D57]/70'
@@ -573,33 +625,22 @@ export function PianoRoll({
               );
             })}
 
-            {/* Vertical bar/beat divisions */}
-            {Array.from({ length: totalBeats * 2 }).map((_, half) => {
-              const isBar = half % 8 === 0;
-              const isBeat = half % 2 === 0;
-              return (
-                <div
-                  key={half}
-                  className={`pointer-events-none absolute top-0 bottom-0 border-l ${
-                    isBar
-                      ? 'border-[#545A62]'
-                      : isBeat
-                        ? 'border-[#3B3B3B]'
-                        : 'border-[#313131]'
-                  }`}
-                  style={{ left: half * (BEAT_WIDTH / 2) }}
-                />
-              );
-            })}
+            {/* Vertical bar/beat/half-beat lines via zero-DOM CSS gradients */}
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                backgroundImage: `repeating-linear-gradient(to right, #545A62 0px, #545A62 1px, transparent 1px, transparent ${BEAT_WIDTH * 4}px), repeating-linear-gradient(to right, #3B3B3B 0px, #3B3B3B 1px, transparent 1px, transparent ${BEAT_WIDTH}px), repeating-linear-gradient(to right, #313131 0px, #313131 1px, transparent 1px, transparent ${BEAT_WIDTH / 2}px)`,
+              }}
+            />
 
-            {/* Cyan Vocal Waveform Envelope Overlay inside notes (Screenshot 2 style!) */}
-            {showWaveform && notes.length > 0 && (
+            {/* Cyan Vocal Waveform Envelope Overlay inside visible notes */}
+            {showWaveform && visibleNotes.length > 0 && (
               <svg
                 className="pointer-events-none absolute inset-0 z-[5] overflow-visible"
                 width={gridWidth}
                 height={gridHeight}
               >
-                {notes.map((note) => {
+                {visibleNotes.map((note) => {
                   const x = note.start * BEAT_WIDTH;
                   const w = Math.max(16, note.duration * BEAT_WIDTH);
                   const yCenter = (MAX_MIDI - note.pitch) * ROW_HEIGHT + ROW_HEIGHT / 2;
@@ -628,8 +669,8 @@ export function PianoRoll({
               />
             )}
 
-            {/* Steel-Blue Note Bars with IPA inside + Lyric underneath (Screenshots 1 & 3) */}
-            {notes.map((note) => {
+            {/* Steel-Blue Note Bars (window-culled for 1-hour tracks) */}
+            {visibleNotes.map((note) => {
               const x = note.start * BEAT_WIDTH;
               const w = Math.max(18, note.duration * BEAT_WIDTH - 1);
               const y = (MAX_MIDI - note.pitch) * ROW_HEIGHT + 1;
@@ -774,15 +815,12 @@ export function PianoRoll({
                 title="Drag to draw Pitch Bend automation"
               >
                 <div className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-[#2E2E2E]" />
-                {Array.from({ length: totalBeats }).map((_, beat) => (
-                  <div
-                    key={beat}
-                    className={`pointer-events-none absolute top-0 bottom-0 border-l ${
-                      beat % 4 === 0 ? 'border-[#333333]' : 'border-[#202020]'
-                    }`}
-                    style={{ left: beat * BEAT_WIDTH }}
-                  />
-                ))}
+                <div
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    backgroundImage: `repeating-linear-gradient(to right, #333333 0px, #333333 1px, transparent 1px, transparent ${BEAT_WIDTH * 4}px), repeating-linear-gradient(to right, #202020 0px, #202020 1px, transparent 1px, transparent ${BEAT_WIDTH}px)`,
+                  }}
+                />
                 <svg className="pointer-events-none absolute inset-0" width={gridWidth} height={LANE_HEIGHT}>
                   {lanePath && (
                     <path

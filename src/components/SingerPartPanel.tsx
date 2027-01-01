@@ -198,7 +198,7 @@ export function SingerPartPanel({
     STYLE_PRESETS.find((s) => s.id === selectedStyleId)?.name || 'Custom';
 
   return (
-    <aside className="w-[262px] shrink-0 bg-[#252525] border-l border-[#111111] flex flex-col overflow-hidden select-none">
+    <aside className="w-full h-full bg-[#252525] border-l border-[#111111] flex flex-col overflow-hidden select-none">
       {/* Header renamed strictly to SingerPart */}
       <div className="h-9 px-3 bg-[#1F1F1F] border-b border-[#111111] flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">

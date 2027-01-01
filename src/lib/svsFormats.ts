@@ -69,7 +69,7 @@ export function parseUst(text: string, filename = 'project.ust'): ImportedProjec
     if (lyric !== 'R' && lyric !== 'r' && lyric.trim() !== '') {
       notes.push({
         id: nextNoteId('ust'),
-        pitch: Math.max(24, Math.min(96, noteNum)),
+        pitch: Math.max(12, Math.min(108, noteNum)),
         start: Number((cursorTick / UST_TICKS_PER_BEAT).toFixed(4)),
         duration: Math.max(0.125, Number((length / UST_TICKS_PER_BEAT).toFixed(4))),
         lyric: lyric.trim(),
@@ -406,7 +406,7 @@ export function parseVsqx(text: string, filename = 'project.vsqx'): ImportedProj
       id: nextNoteId('vsqx'),
       start: Math.max(0, (t + partOffset) / VSQX_TICKS_PER_BEAT),
       duration: Math.max(0.125, dur / VSQX_TICKS_PER_BEAT),
-      pitch: Math.max(24, Math.min(96, n)),
+      pitch: Math.max(12, Math.min(108, n)),
       lyric: y,
     });
   }

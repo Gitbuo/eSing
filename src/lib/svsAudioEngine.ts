@@ -7,6 +7,7 @@ import {
   type BackingChord,
   type SvsNote,
   type SvsParams,
+  type SvsTrack,
 } from './svsTypes';
 
 function createRosenbergWave(ctx: BaseAudioContext): PeriodicWave {
@@ -812,6 +813,241 @@ class SvsAudioEngine {
       if (params.harmony) {
         scheduleFormantNote(offline, vocalBus, glottalWave, noiseBuffer, note, prev, t, d, params, harmonyInterval, 0.38, -0.38);
         scheduleFormantNote(offline, vocalBus, glottalWave, noiseBuffer, note, prev, t, d, params, -12, 0.24, 0.38);
+      }
+    }
+
+    const rendered = await offline.startRendering();
+    onStatus?.(null);
+    return encodeStereoWav(rendered);
+  }
+
+  async playTracks(
+    tracks: SvsTrack[],
+    baseParams: SvsParams,
+    options: {
+      startBeat?: number;
+      loop?: boolean;
+      onBeat?: (beat: number) => void;
+      onNoteActive?: (noteId: string | null) => void;
+      onStatus?: (status: string | null) => void;
+      onEnded?: () => void;
+    } = {}
+  ): Promise<{ usedFallback: boolean }> {
+    this.stop();
+    const ctx = this.ensureContext();
+    this.activeStopFlag = false;
+
+    const hasSolo = tracks.some((t) => t.solo);
+    const audibleTracks = tracks.filter((t) => (hasSolo ? t.solo : !t.muted) && t.notes.length > 0);
+
+    let usedFallback = false;
+    for (const track of audibleTracks) {
+      if (track.mode === 'espeak') {
+        const trackParams: SvsParams = {
+          ...baseParams,
+          mode: track.mode,
+          language: track.language,
+          formantShift: track.formantShift,
+          octaveShift: track.octaveShift,
+          pitchCurve: track.pitchCurve,
+        };
+        const ok = await this.ensureEspeakSyllables(track.notes, trackParams, options.onStatus);
+        if (!ok) usedFallback = true;
+      }
+    }
+    options.onStatus?.(null);
+    if (this.activeStopFlag) return { usedFallback };
+
+    const secPerBeat = 60 / Math.max(40, baseParams.bpm);
+    const totalSec = baseParams.totalBeats * secPerBeat;
+    const startOffsetBeat = Math.max(0, Math.min(baseParams.totalBeats - 0.1, options.startBeat ?? 0));
+    const startOffsetSec = startOffsetBeat * secPerBeat;
+
+    this.songDurationSec = totalSec - startOffsetSec;
+    this.isPlayingState = true;
+    this.startCtxTime = ctx.currentTime + 0.04;
+
+    const allSortedNotes: SvsNote[] = [];
+
+    if (this.masterGain && this.dryBus && this.wetBus) {
+      this.masterGain.gain.setValueAtTime(baseParams.volume, this.startCtxTime);
+      this.dryBus.gain.setValueAtTime(1.0, this.startCtxTime);
+      this.wetBus.gain.setValueAtTime(baseParams.reverb * 0.55, this.startCtxTime);
+
+      for (const track of audibleTracks) {
+        const trackBus = ctx.createGain();
+        trackBus.gain.setValueAtTime(Math.max(0, Math.min(1.5, track.volume)), this.startCtxTime);
+        trackBus.connect(this.dryBus);
+        trackBus.connect(this.wetBus);
+
+        const trackParams: SvsParams = {
+          ...baseParams,
+          mode: track.mode,
+          language: track.language,
+          formantShift: track.formantShift,
+          octaveShift: track.octaveShift,
+          pitchCurve: track.pitchCurve,
+          harmony: false,
+          backingPad: false,
+        };
+
+        const sorted = [...track.notes].sort((a, b) => a.start - b.start);
+        allSortedNotes.push(...sorted);
+
+        for (let i = 0; i < sorted.length; i++) {
+          const note = sorted[i];
+          const prev = i > 0 ? sorted[i - 1] : null;
+          if (note.start + note.duration <= startOffsetBeat) continue;
+
+          const clippedStart = Math.max(note.start, startOffsetBeat);
+          const noteTime = this.startCtxTime + (clippedStart - startOffsetBeat) * secPerBeat;
+          const noteDur = (note.start + note.duration - clippedStart) * secPerBeat;
+
+          const useEspeak = track.mode === 'espeak' && !usedFallback;
+          if (useEspeak) {
+            const buf = this.buildEspeakAudioBuffer(ctx, note.lyric, trackParams);
+            if (buf) {
+              scheduleEspeakNote(ctx, trackBus, buf, note, noteTime, noteDur, trackParams, 0, 1, track.pan);
+              continue;
+            }
+          }
+
+          if (this.glottalWave && this.noiseBuffer) {
+            scheduleFormantNote(
+              ctx,
+              trackBus,
+              this.glottalWave,
+              this.noiseBuffer,
+              note,
+              prev,
+              noteTime,
+              noteDur,
+              trackParams,
+              0,
+              1,
+              track.pan
+            );
+          }
+        }
+      }
+    }
+
+    const tick = () => {
+      if (!this.isPlayingState || !this.ctx) return;
+      const elapsedSec = Math.max(0, this.ctx.currentTime - this.startCtxTime);
+      const currentBeat = startOffsetBeat + elapsedSec / secPerBeat;
+      options.onBeat?.(Math.min(baseParams.totalBeats, currentBeat));
+
+      const activeNote = allSortedNotes.find(
+        (n) => currentBeat >= n.start && currentBeat < n.start + n.duration
+      );
+      options.onNoteActive?.(activeNote ? activeNote.id : null);
+
+      if (elapsedSec < this.songDurationSec + 0.15) {
+        this.rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    this.rafId = window.requestAnimationFrame(tick);
+
+    this.stopTimer = window.setTimeout(() => {
+      if (!this.isPlayingState) return;
+      if (options.loop && !this.activeStopFlag) {
+        this.playTracks(tracks, baseParams, { ...options, startBeat: 0 }).catch(() => {});
+        return;
+      }
+      this.stop();
+      options.onNoteActive?.(null);
+      options.onBeat?.(0);
+      options.onEnded?.();
+    }, (this.songDurationSec + 0.25) * 1000);
+
+    return { usedFallback };
+  }
+
+  async renderTracksWav(
+    tracks: SvsTrack[],
+    baseParams: SvsParams,
+    onStatus?: (label: string | null) => void
+  ): Promise<Blob> {
+    const hasSolo = tracks.some((t) => t.solo);
+    const audibleTracks = tracks.filter((t) => (hasSolo ? t.solo : !t.muted) && t.notes.length > 0);
+
+    let usedFallback = false;
+    for (const track of audibleTracks) {
+      if (track.mode === 'espeak') {
+        const trackParams: SvsParams = {
+          ...baseParams,
+          mode: track.mode,
+          language: track.language,
+          formantShift: track.formantShift,
+          octaveShift: track.octaveShift,
+          pitchCurve: track.pitchCurve,
+        };
+        const ok = await this.ensureEspeakSyllables(track.notes, trackParams, (s) => onStatus?.(s));
+        if (!ok) usedFallback = true;
+      }
+    }
+
+    onStatus?.('Rendering 44.1 kHz stereo WAV…');
+    const sampleRate = 44100;
+    const secPerBeat = 60 / Math.max(40, baseParams.bpm);
+    const tailSec = 1.6;
+    const totalLengthSec = baseParams.totalBeats * secPerBeat + tailSec;
+    const offline = new OfflineAudioContext(2, Math.ceil(totalLengthSec * sampleRate), sampleRate);
+
+    const masterGain = offline.createGain();
+    masterGain.gain.setValueAtTime(baseParams.volume, 0);
+
+    const dryBus = offline.createGain();
+    dryBus.gain.setValueAtTime(1.0, 0);
+
+    const wetBus = offline.createGain();
+    wetBus.gain.setValueAtTime(baseParams.reverb * 0.55, 0);
+
+    const convolver = offline.createConvolver();
+    convolver.buffer = createPlateReverbBuffer(offline, 2.0);
+
+    dryBus.connect(masterGain);
+    wetBus.connect(convolver);
+    convolver.connect(masterGain);
+    masterGain.connect(offline.destination);
+
+    const glottalWave = createRosenbergWave(offline);
+    const noiseBuffer = createNoiseBuffer(offline, 2.0);
+
+    for (const track of audibleTracks) {
+      const trackBus = offline.createGain();
+      trackBus.gain.setValueAtTime(Math.max(0, Math.min(1.5, track.volume)), 0);
+      trackBus.connect(dryBus);
+      trackBus.connect(wetBus);
+
+      const trackParams: SvsParams = {
+        ...baseParams,
+        mode: track.mode,
+        language: track.language,
+        formantShift: track.formantShift,
+        octaveShift: track.octaveShift,
+        pitchCurve: track.pitchCurve,
+        harmony: false,
+        backingPad: false,
+      };
+
+      const sorted = [...track.notes].sort((a, b) => a.start - b.start);
+      for (let i = 0; i < sorted.length; i++) {
+        const note = sorted[i];
+        const prev = i > 0 ? sorted[i - 1] : null;
+        const t = note.start * secPerBeat;
+        const d = note.duration * secPerBeat;
+
+        const useEspeak = track.mode === 'espeak' && !usedFallback;
+        if (useEspeak) {
+          const buf = this.buildEspeakAudioBuffer(offline, note.lyric, trackParams);
+          if (buf) {
+            scheduleEspeakNote(offline, trackBus, buf, note, t, d, trackParams, 0, 1, track.pan);
+            continue;
+          }
+        }
+        scheduleFormantNote(offline, trackBus, glottalWave, noiseBuffer, note, prev, t, d, trackParams, 0, 1, track.pan);
       }
     }
 

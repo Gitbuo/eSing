@@ -108,8 +108,53 @@ export interface SongPreset {
   pitchCurve?: PitchPoint[];
 }
 
-export const MIN_MIDI = 48; // C3
-export const MAX_MIDI = 76; // E5
+export const TRACK_COLORS = [
+  '#2395D8', // Sky Blue
+  '#E06C75', // Coral Rose
+  '#2E9E72', // Emerald
+  '#D19A66', // Warm Amber
+  '#9C7AD8', // Violet
+  '#2BBAC5', // Cyan Teal
+] as const;
+
+export interface SvsTrack {
+  id: string;
+  name: string;
+  color: string;
+  notes: SvsNote[];
+  pitchCurve: PitchPoint[];
+  lyricsText: string;
+  muted: boolean;
+  solo: boolean;
+  volume: number; // 0..1
+  pan: number; // -1..1
+  language: SvsLanguageCode;
+  mode: SvsEngineMode;
+  formantShift: number;
+  octaveShift: number;
+  styleId: string;
+}
+
+export const MIN_MIDI = 12; // C0
+export const MAX_MIDI = 108; // C8
+
+/** Maximum 4-beat bar-aligned length strictly under 1 hour at the given BPM */
+export function getMaxBeatsUnderOneHour(bpm: number): number {
+  const safeBpm = Math.max(40, Math.min(300, bpm || 120));
+  return Math.max(16, Math.floor((safeBpm * 59.95) / 4) * 4);
+}
+
+/** Format beats as MM:SS or H:MM:SS for long timelines */
+export function formatDurationCompact(beats: number, bpm: number): string {
+  const totalSec = Math.max(0, Math.round((beats * 60) / Math.max(40, bpm || 120)));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const BLACK_KEY_OFFSETS = new Set([1, 3, 6, 8, 10]);
