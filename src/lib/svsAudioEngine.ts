@@ -1,9 +1,11 @@
 import { espeakEngine } from './espeakEngine';
 import { analyzeSyllable, type FormantFrame } from './svsFormants';
 import {
+  beatToSeconds,
   getEspeakVoiceCode,
   midiToFreq,
   samplePitchOffset,
+  secondsToBeat,
   type BackingChord,
   type SvsNote,
   type SvsParams,
@@ -858,12 +860,13 @@ class SvsAudioEngine {
     options.onStatus?.(null);
     if (this.activeStopFlag) return { usedFallback };
 
-    const secPerBeat = 60 / Math.max(40, baseParams.bpm);
-    const totalSec = baseParams.totalBeats * secPerBeat;
+    const tempoEvents = baseParams.tempoEvents;
+    const beatsPerBar = Math.max(1, baseParams.beatsPerBar ?? 4);
+    const totalSec = beatToSeconds(baseParams.totalBeats, baseParams.bpm, tempoEvents);
     const startOffsetBeat = Math.max(0, Math.min(baseParams.totalBeats - 0.1, options.startBeat ?? 0));
-    const startOffsetSec = startOffsetBeat * secPerBeat;
+    const startOffsetSec = beatToSeconds(startOffsetBeat, baseParams.bpm, tempoEvents);
 
-    this.songDurationSec = totalSec - startOffsetSec;
+    this.songDurationSec = Math.max(0.1, totalSec - startOffsetSec);
     this.isPlayingState = true;
     this.startCtxTime = ctx.currentTime + 0.04;
 
@@ -873,6 +876,31 @@ class SvsAudioEngine {
       this.masterGain.gain.setValueAtTime(baseParams.volume, this.startCtxTime);
       this.dryBus.gain.setValueAtTime(1.0, this.startCtxTime);
       this.wetBus.gain.setValueAtTime(baseParams.reverb * 0.55, this.startCtxTime);
+
+      // Optional crisp metronome click track (cap to avoid massive pre-scheduling on 1-hour tracks)
+      if (baseParams.metronome) {
+        const metroBus = ctx.createGain();
+        metroBus.gain.setValueAtTime(0.32, this.startCtxTime);
+        metroBus.connect(this.masterGain);
+        const firstBeat = Math.ceil(startOffsetBeat - 0.001);
+        const lastBeat = Math.min(Math.floor(baseParams.totalBeats - 0.01), firstBeat + 600);
+        for (let b = firstBeat; b <= lastBeat; b++) {
+          const clickTime =
+            this.startCtxTime + (beatToSeconds(b, baseParams.bpm, tempoEvents) - startOffsetSec);
+          const isDownbeat = ((b % beatsPerBar) + beatsPerBar) % beatsPerBar === 0;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(isDownbeat ? 1420 : 960, clickTime);
+          gain.gain.setValueAtTime(0.0001, clickTime);
+          gain.gain.linearRampToValueAtTime(isDownbeat ? 0.9 : 0.5, clickTime + 0.003);
+          gain.gain.exponentialRampToValueAtTime(0.0001, clickTime + 0.04);
+          osc.connect(gain);
+          gain.connect(metroBus);
+          osc.start(clickTime);
+          osc.stop(clickTime + 0.045);
+        }
+      }
 
       for (const track of audibleTracks) {
         const trackBus = ctx.createGain();
@@ -900,8 +928,10 @@ class SvsAudioEngine {
           if (note.start + note.duration <= startOffsetBeat) continue;
 
           const clippedStart = Math.max(note.start, startOffsetBeat);
-          const noteTime = this.startCtxTime + (clippedStart - startOffsetBeat) * secPerBeat;
-          const noteDur = (note.start + note.duration - clippedStart) * secPerBeat;
+          const noteStartSec = beatToSeconds(clippedStart, baseParams.bpm, tempoEvents);
+          const noteEndSec = beatToSeconds(note.start + note.duration, baseParams.bpm, tempoEvents);
+          const noteTime = this.startCtxTime + (noteStartSec - startOffsetSec);
+          const noteDur = Math.max(0.02, noteEndSec - noteStartSec);
 
           const useEspeak = track.mode === 'espeak' && !usedFallback;
           if (useEspeak) {
@@ -935,7 +965,7 @@ class SvsAudioEngine {
     const tick = () => {
       if (!this.isPlayingState || !this.ctx) return;
       const elapsedSec = Math.max(0, this.ctx.currentTime - this.startCtxTime);
-      const currentBeat = startOffsetBeat + elapsedSec / secPerBeat;
+      const currentBeat = secondsToBeat(startOffsetSec + elapsedSec, baseParams.bpm, tempoEvents);
       options.onBeat?.(Math.min(baseParams.totalBeats, currentBeat));
 
       const activeNote = allSortedNotes.find(
@@ -989,10 +1019,10 @@ class SvsAudioEngine {
     }
 
     onStatus?.('Rendering 44.1 kHz stereo WAV…');
+    const tempoEvents = baseParams.tempoEvents;
     const sampleRate = 44100;
-    const secPerBeat = 60 / Math.max(40, baseParams.bpm);
     const tailSec = 1.6;
-    const totalLengthSec = baseParams.totalBeats * secPerBeat + tailSec;
+    const totalLengthSec = beatToSeconds(baseParams.totalBeats, baseParams.bpm, tempoEvents) + tailSec;
     const offline = new OfflineAudioContext(2, Math.ceil(totalLengthSec * sampleRate), sampleRate);
 
     const masterGain = offline.createGain();
@@ -1036,8 +1066,9 @@ class SvsAudioEngine {
       for (let i = 0; i < sorted.length; i++) {
         const note = sorted[i];
         const prev = i > 0 ? sorted[i - 1] : null;
-        const t = note.start * secPerBeat;
-        const d = note.duration * secPerBeat;
+        const t = beatToSeconds(note.start, baseParams.bpm, tempoEvents);
+        const endT = beatToSeconds(note.start + note.duration, baseParams.bpm, tempoEvents);
+        const d = Math.max(0.02, endT - t);
 
         const useEspeak = track.mode === 'espeak' && !usedFallback;
         if (useEspeak) {

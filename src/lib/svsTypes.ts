@@ -47,6 +47,27 @@ export interface PitchPoint {
   offset: number; // Pitch deviation in semitones (-6 .. +6)
 }
 
+export interface TempoEvent {
+  id: string;
+  beat: number; // 0-based beat position
+  bpm: number; // 40 .. 260
+}
+
+export interface TimeSignatureOption {
+  label: string;
+  beatsPerBar: number;
+  beatUnit: number;
+}
+
+export const TIME_SIGNATURES: TimeSignatureOption[] = [
+  { label: '4/4', beatsPerBar: 4, beatUnit: 4 },
+  { label: '3/4', beatsPerBar: 3, beatUnit: 4 },
+  { label: '6/8', beatsPerBar: 6, beatUnit: 8 },
+  { label: '2/4', beatsPerBar: 2, beatUnit: 4 },
+  { label: '5/4', beatsPerBar: 5, beatUnit: 4 },
+  { label: '7/8', beatsPerBar: 7, beatUnit: 8 },
+];
+
 export interface SvsNote {
   id: string;
   pitch: number; // MIDI note number (e.g. 60 = C4)
@@ -93,6 +114,64 @@ export interface SvsParams {
   espeakRate: number;
   espeakBasePitch: number;
   pitchCurve: PitchPoint[]; // Freehand pitch bend automation (sorted by beat)
+  tempoEvents?: TempoEvent[];
+  beatsPerBar?: number;
+  metronome?: boolean;
+}
+
+function buildSortedTempoMap(baseBpm: number, events?: TempoEvent[]): Array<{ beat: number; bpm: number }> {
+  const safeBase = Math.max(40, Math.min(260, baseBpm || 120));
+  const map: Array<{ beat: number; bpm: number }> = [{ beat: 0, bpm: safeBase }];
+  if (events && events.length > 0) {
+    const sorted = [...events]
+      .filter((e) => Number.isFinite(e.beat) && e.beat >= 0 && Number.isFinite(e.bpm))
+      .sort((a, b) => a.beat - b.beat);
+    for (const ev of sorted) {
+      const bpm = Math.max(40, Math.min(260, ev.bpm));
+      if (ev.beat <= 0.001) {
+        map[0] = { beat: 0, bpm };
+      } else {
+        const prev = map[map.length - 1];
+        if (Math.abs(prev.beat - ev.beat) < 0.001) prev.bpm = bpm;
+        else map.push({ beat: ev.beat, bpm });
+      }
+    }
+  }
+  return map;
+}
+
+/** Convert a beat coordinate into elapsed seconds respecting Tempo Map events */
+export function beatToSeconds(beat: number, baseBpm: number, events?: TempoEvent[]): number {
+  const target = Math.max(0, beat);
+  const map = buildSortedTempoMap(baseBpm, events);
+  let sec = 0;
+  for (let i = 0; i < map.length; i++) {
+    const segStart = map[i].beat;
+    const segEnd = i + 1 < map.length ? map[i + 1].beat : Infinity;
+    if (target <= segStart) break;
+    const span = Math.min(target, segEnd) - segStart;
+    if (span > 0) sec += (span * 60) / map[i].bpm;
+    if (target <= segEnd) break;
+  }
+  return sec;
+}
+
+/** Convert elapsed seconds back into a beat coordinate respecting Tempo Map events */
+export function secondsToBeat(seconds: number, baseBpm: number, events?: TempoEvent[]): number {
+  const target = Math.max(0, seconds);
+  const map = buildSortedTempoMap(baseBpm, events);
+  let elapsed = 0;
+  for (let i = 0; i < map.length; i++) {
+    const segStart = map[i].beat;
+    const segEnd = i + 1 < map.length ? map[i + 1].beat : Infinity;
+    const secPerBeat = 60 / map[i].bpm;
+    const maxSegSec = Number.isFinite(segEnd) ? (segEnd - segStart) * secPerBeat : Infinity;
+    if (target <= elapsed + maxSegSec) {
+      return segStart + (target - elapsed) / secPerBeat;
+    }
+    elapsed += maxSegSec;
+  }
+  return map[map.length - 1].beat;
 }
 
 export interface SongPreset {

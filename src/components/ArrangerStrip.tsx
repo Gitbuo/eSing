@@ -14,6 +14,7 @@ import {
   MAX_MIDI,
   MIN_MIDI,
   type SvsTrack,
+  type TempoEvent,
 } from '../lib/svsTypes';
 
 interface ArrangerStripProps {
@@ -21,6 +22,8 @@ interface ArrangerStripProps {
   activeTrackId: string;
   totalBeats: number;
   bpm: number;
+  beatsPerBar?: number;
+  tempoEvents?: TempoEvent[];
   playheadBeat: number;
   activeNoteId: string | null;
   selectedNoteId: string | null;
@@ -36,6 +39,7 @@ interface ArrangerStripProps {
   onToggleSolo: (id: string) => void;
   onTotalBeatsChange: (beats: number) => void;
   onSeekBeat: (beat: number) => void;
+  onOpenTempoModal?: () => void;
 }
 
 const MIN_HEADER_W = 196;
@@ -67,6 +71,8 @@ export function ArrangerStrip({
   activeTrackId,
   totalBeats,
   bpm,
+  beatsPerBar = 4,
+  tempoEvents = [],
   playheadBeat,
   activeNoteId,
   selectedNoteId,
@@ -82,6 +88,7 @@ export function ArrangerStrip({
   onToggleSolo,
   onTotalBeatsChange,
   onSeekBeat,
+  onOpenTempoModal,
 }: ArrangerStripProps) {
   const [headerWidth, setHeaderWidth] = useState(240);
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
@@ -94,10 +101,11 @@ export function ArrangerStrip({
   const colResizingRef = useRef<{ startX: number; startW: number } | null>(null);
   const rowResizingRef = useRef<{ startY: number; startH: number } | null>(null);
 
+  const safeBpb = Math.max(1, beatsPerBar);
   const maxBeats = getMaxBeatsUnderOneHour(bpm);
-  const maxBars = Math.max(4, Math.floor(maxBeats / 4));
-  const safeTotalBeats = Math.max(4, Math.min(maxBeats, totalBeats));
-  const totalBars = Math.max(1, Math.ceil(safeTotalBeats / 4));
+  const maxBars = Math.max(4, Math.floor(maxBeats / safeBpb));
+  const safeTotalBeats = Math.max(safeBpb, Math.min(maxBeats, totalBeats));
+  const totalBars = Math.max(1, Math.ceil(safeTotalBeats / safeBpb));
   const playheadPct = Math.max(0, Math.min(100, (playheadBeat / safeTotalBeats) * 100));
   const hasSolo = tracks.some((t) => t.solo);
 
@@ -218,7 +226,7 @@ export function ArrangerStrip({
     const parsed = parseInt(barsInput, 10);
     if (!Number.isNaN(parsed) && parsed >= 1) {
       const clampedBars = Math.max(2, Math.min(maxBars, parsed));
-      onTotalBeatsChange(clampedBars * 4);
+      onTotalBeatsChange(clampedBars * safeBpb);
     }
     setEditingBars(false);
   };
@@ -361,6 +369,27 @@ export function ArrangerStrip({
                   {barIdx + 1}
                 </div>
               ))}
+
+              {tempoEvents.map((ev) => {
+                if (ev.beat < 0 || ev.beat > safeTotalBeats) return null;
+                const leftPct = (ev.beat / safeTotalBeats) * 100;
+                return (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenTempoModal?.();
+                    }}
+                    title={`Tempo change: ${ev.bpm} BPM at bar ${Math.floor(ev.beat / safeBpb) + 1} (click to edit)`}
+                    className="absolute bottom-[1px] z-10 h-[13px] px-1 bg-[#14374D] hover:bg-[#1D72A8] border border-[#29B6F6]/80 rounded-[2px] text-[8px] font-mono text-[#7DD3FC] hover:text-white leading-none flex items-center cursor-pointer"
+                    style={{ left: `${leftPct}%` }}
+                  >
+                    ♩={ev.bpm}
+                  </button>
+                );
+              })}
 
               <div
                 className="pointer-events-none absolute top-0 bottom-0 z-20"

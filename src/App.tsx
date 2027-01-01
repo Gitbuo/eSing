@@ -6,15 +6,20 @@ import {
   ChevronRight,
   Eraser,
   LayoutGrid,
+  Minus,
   MousePointer2,
   PanelRight,
   Pencil,
   Play,
+  Plus,
+  Redo2,
   Repeat,
   Scissors,
   Sliders,
   Square,
+  Timer,
   TrendingUp,
+  Undo2,
 } from 'lucide-react';
 import { ArrangerStrip } from './components/ArrangerStrip';
 import { MenuBar } from './components/MenuBar';
@@ -25,6 +30,7 @@ import {
   STYLE_PRESETS,
   type StylePresetItem,
 } from './components/SingerPartPanel';
+import { TempoModal } from './components/TempoModal';
 import { svsAudioEngine } from './lib/svsAudioEngine';
 import {
   exportMidiBlob,
@@ -40,6 +46,8 @@ import {
 import {
   getMaxBeatsUnderOneHour,
   LANGUAGE_OPTIONS,
+  MAX_MIDI,
+  MIN_MIDI,
   nextNoteId,
   resolveNoteOverlaps,
   SCALE_LABELS,
@@ -54,6 +62,7 @@ import {
   type SvsNote,
   type SvsParams,
   type SvsTrack,
+  type TempoEvent,
 } from './lib/svsTypes';
 
 type EditorTab = 'musical' | 'voice' | 'style';
@@ -87,9 +96,10 @@ function createTrackFromPreset(
   };
 }
 
-function formatLedCounter(beat: number): string {
-  const bar = Math.floor(beat / 4) + 1;
-  const sub = Math.floor(beat % 4) + 1;
+function formatLedCounter(beat: number, beatsPerBar = 4): string {
+  const bpb = Math.max(1, beatsPerBar);
+  const bar = Math.floor(beat / bpb) + 1;
+  const sub = Math.floor(beat % bpb) + 1;
   const tick = Math.floor((beat % 1) * 96) + 1;
   return `${String(bar).padStart(5, '0')}:${String(sub).padStart(3, '0')}:${String(tick).padStart(2, '0')}`;
 }
@@ -191,6 +201,14 @@ export default function App() {
     pitchCurve: DEFAULT_PRESET.pitchCurve ?? [],
   });
 
+  const [tempoEvents, setTempoEvents] = useState<TempoEvent[]>([]);
+  const [timeSigLabel, setTimeSigLabel] = useState('4/4');
+  const [beatsPerBar, setBeatsPerBar] = useState(4);
+  const [metronomeEnabled, setMetronomeEnabled] = useState(false);
+  const [tempoModalOpen, setTempoModalOpen] = useState(false);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+
   const [loop, setLoop] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -201,15 +219,46 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const selectedIdRef = useRef<string | null>(null);
+  const historyRef = useRef<SvsTrack[][]>([]);
+  const futureRef = useRef<SvsTrack[][]>([]);
+  const tapTimesRef = useRef<number[]>([]);
   const inspectorResizeRef = useRef<{ startX: number; startW: number } | null>(null);
   const mixerResizeRef = useRef<{ startY: number; startH: number } | null>(null);
   selectedIdRef.current = selectedNoteId;
 
   const activeTrack = tracks.find((t) => t.id === activeTrackId) || tracks[0];
 
+  const cloneTracks = useCallback(
+    (list: SvsTrack[]): SvsTrack[] =>
+      list.map((t) => ({
+        ...t,
+        notes: t.notes.map((n) => ({ ...n })),
+        pitchCurve: t.pitchCurve.map((p) => ({ ...p })),
+      })),
+    []
+  );
+
+  const pushHistory = useCallback(
+    (snapshot: SvsTrack[]) => {
+      historyRef.current.push(cloneTracks(snapshot));
+      if (historyRef.current.length > 40) historyRef.current.shift();
+      futureRef.current = [];
+      setCanUndo(historyRef.current.length > 0);
+      setCanRedo(false);
+    },
+    [cloneTracks]
+  );
+
+  const runtimeParams: SvsParams = {
+    ...params,
+    tempoEvents,
+    beatsPerBar,
+    metronome: metronomeEnabled,
+  };
+
   // Merged params reflecting the currently selected track for SingerPart & preview
   const activeParams: SvsParams = {
-    ...params,
+    ...runtimeParams,
     mode: activeTrack.mode,
     language: activeTrack.language,
     formantShift: activeTrack.formantShift,
@@ -288,6 +337,77 @@ export default function App() {
     window.setTimeout(() => setStatusToast((c) => (c === msg ? null : c)), 3000);
   }, []);
 
+  const handleUndo = useCallback(() => {
+    const prev = historyRef.current.pop();
+    if (!prev) return;
+    futureRef.current.push(cloneTracks(tracks));
+    setTracks(prev);
+    if (!prev.some((t) => t.id === activeTrackId)) {
+      setActiveTrackId(prev[0].id);
+    }
+    setCanUndo(historyRef.current.length > 0);
+    setCanRedo(futureRef.current.length > 0);
+    flashToast('Undo');
+  }, [tracks, activeTrackId, cloneTracks, flashToast]);
+
+  const handleRedo = useCallback(() => {
+    const next = futureRef.current.pop();
+    if (!next) return;
+    historyRef.current.push(cloneTracks(tracks));
+    setTracks(next);
+    if (!next.some((t) => t.id === activeTrackId)) {
+      setActiveTrackId(next[0].id);
+    }
+    setCanUndo(historyRef.current.length > 0);
+    setCanRedo(futureRef.current.length > 0);
+    flashToast('Redo');
+  }, [tracks, activeTrackId, cloneTracks, flashToast]);
+
+  const handleSetBaseBpm = useCallback((rawBpm: number) => {
+    const nextBpm = Math.max(40, Math.min(260, Math.round(rawBpm) || 120));
+    setParams((p) => {
+      const maxBeats = getMaxBeatsUnderOneHour(nextBpm);
+      return {
+        ...p,
+        bpm: nextBpm,
+        totalBeats: Math.min(p.totalBeats, maxBeats),
+      };
+    });
+  }, []);
+
+  const handleTapTempo = useCallback(() => {
+    const now = performance.now();
+    const recent = tapTimesRef.current.filter((t) => now - t < 2500);
+    recent.push(now);
+    tapTimesRef.current = recent.slice(-6);
+    if (tapTimesRef.current.length >= 2) {
+      const diffs: number[] = [];
+      for (let i = 1; i < tapTimesRef.current.length; i++) {
+        diffs.push(tapTimesRef.current[i] - tapTimesRef.current[i - 1]);
+      }
+      const avgMs = diffs.reduce((a, b) => a + b, 0) / diffs.length;
+      const estimated = Math.round(60000 / Math.max(200, avgMs));
+      handleSetBaseBpm(estimated);
+      flashToast(`Tap Tempo: ${Math.max(40, Math.min(260, estimated))} BPM`);
+    } else {
+      flashToast('Tap again to set BPM…');
+    }
+  }, [handleSetBaseBpm, flashToast]);
+
+  const handleTranspose = useCallback(
+    (semitones: number) => {
+      if (activeTrack.notes.length === 0) return;
+      pushHistory(tracks);
+      const nextNotes = activeTrack.notes.map((n) => ({
+        ...n,
+        pitch: Math.max(MIN_MIDI, Math.min(MAX_MIDI, n.pitch + semitones)),
+      }));
+      updateActiveTrack({ notes: nextNotes });
+      flashToast(`Transposed ${semitones > 0 ? `+${semitones}` : semitones} st`);
+    },
+    [activeTrack.notes, pushHistory, tracks, updateActiveTrack, flashToast]
+  );
+
   const handleStop = useCallback(() => {
     svsAudioEngine.stop();
     setIsPlaying(false);
@@ -308,7 +428,7 @@ export default function App() {
     setIsPlaying(true);
     const startAt = playheadBeat >= params.totalBeats - 0.25 ? 0 : playheadBeat;
     try {
-      const { usedFallback } = await svsAudioEngine.playTracks(tracks, params, {
+      const { usedFallback } = await svsAudioEngine.playTracks(tracks, runtimeParams, {
         startBeat: startAt,
         loop,
         onBeat: (b) => setPlayheadBeat(b),
@@ -326,18 +446,30 @@ export default function App() {
       setIsPlaying(false);
       flashToast('Could not initialize Web Audio.');
     }
-  }, [isPlaying, handleStop, tracks, params, playheadBeat, loop, flashToast]);
+  }, [isPlaying, handleStop, tracks, runtimeParams, playheadBeat, loop, flashToast]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
       if (e.code === 'Space') {
         e.preventDefault();
         handlePlayToggle();
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIdRef.current) {
         e.preventDefault();
         const delId = selectedIdRef.current;
+        pushHistory(tracks);
         setTracks((prev) =>
           prev.map((t) =>
             t.id === activeTrackId ? { ...t, notes: t.notes.filter((n) => n.id !== delId) } : t
@@ -351,7 +483,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handlePlayToggle, activeTrackId]);
+  }, [handlePlayToggle, handleUndo, handleRedo, pushHistory, tracks, activeTrackId]);
 
   useEffect(() => () => svsAudioEngine.stop(), []);
 
@@ -541,13 +673,13 @@ export default function App() {
     if (totalNotes === 0 || isExporting) return;
     setIsExporting(true);
     try {
-      const blob = await svsAudioEngine.renderTracksWav(tracks, params, (s) => {
+      const blob = await svsAudioEngine.renderTracksWav(tracks, runtimeParams, (s) => {
         if (s) setStatusToast(s);
       });
       triggerDownload(blob, `${activeTrack.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'esing'}.wav`);
       flashToast('Exported Audio Mixdown (.wav)');
     } catch {
-      flashToast('Failed to render WAV.');
+      flashToast('Failed to render WAV (project may be too long for browser RAM).');
     } finally {
       setIsExporting(false);
     }
@@ -705,6 +837,35 @@ export default function App() {
           <div className="flex flex-col gap-0.5">
             <div className="v-bracket-label">CONTROL</div>
             <div className="v-group-frame flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!canUndo}
+                title="Undo (Ctrl+Z)"
+                aria-label="Undo"
+                className={`${toolButtonClass(false)} disabled:opacity-35`}
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={!canRedo}
+                title="Redo (Ctrl+Y)"
+                aria-label="Redo"
+                className={`${toolButtonClass(false)} disabled:opacity-35`}
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setMetronomeEnabled((v) => !v)}
+                title="Toggle Metronome Click"
+                aria-label="Metronome"
+                className={toolButtonClass(metronomeEnabled, 'bg-[#1D72A8] border-[#4AB3F4] text-white')}
+              >
+                <Timer className="w-3.5 h-3.5" />
+              </button>
               <button type="button" onClick={() => setLoop((v) => !v)} title="Loop" className={toolButtonClass(loop)}>
                 <Repeat className="w-3.5 h-3.5" />
               </button>
@@ -726,36 +887,66 @@ export default function App() {
             </div>
           </div>
 
-          <div className="h-9 bg-[#121212] border border-[#3E3E3E] rounded-[2px] px-3 flex items-center gap-4 shrink-0">
+          <div className="h-9 bg-[#121212] border border-[#3E3E3E] rounded-[2px] px-3 flex items-center gap-3 shrink-0">
             <span className="font-mono text-base font-medium tracking-wider text-[#29B6F6] tabular-nums">
-              {formatLedCounter(playheadBeat)}
+              {formatLedCounter(playheadBeat, beatsPerBar)}
             </span>
-            <div className="flex flex-col items-center leading-tight border-l border-[#2E2E2E] pl-3">
-              <input
-                type="number"
-                min={60}
-                max={200}
-                value={params.bpm}
-                onChange={(e) =>
-                  setParams((p) => {
-                    const nextBpm = Math.max(60, Math.min(200, Number(e.target.value) || 120));
-                    const maxBeats = getMaxBeatsUnderOneHour(nextBpm);
-                    return {
-                      ...p,
-                      bpm: nextBpm,
-                      totalBeats: Math.min(p.totalBeats, maxBeats),
-                    };
-                  })
-                }
-                aria-label="Tempo BPM"
-                className="w-10 bg-transparent text-center font-mono text-xs text-[#29B6F6] focus:outline-none tabular-nums"
-              />
-              <span className="text-[7px] tracking-widest text-[#7D7D7D]">TEMPO</span>
+            <div className="flex items-center gap-1 border-l border-[#2E2E2E] pl-2.5">
+              <button
+                type="button"
+                onClick={() => handleSetBaseBpm(params.bpm - 1)}
+                title="Decrease BPM by 1"
+                aria-label="Decrease BPM"
+                className="w-4 h-5 inline-flex items-center justify-center rounded-[2px] text-[#7D7D7D] hover:text-white hover:bg-[#222222]"
+              >
+                <Minus className="w-2.5 h-2.5" />
+              </button>
+              <div className="flex flex-col items-center leading-tight">
+                <input
+                  type="number"
+                  min={40}
+                  max={260}
+                  value={params.bpm}
+                  onChange={(e) => handleSetBaseBpm(Number(e.target.value) || 120)}
+                  aria-label="Tempo BPM"
+                  className="w-10 bg-transparent text-center font-mono text-xs text-[#29B6F6] focus:outline-none tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={() => setTempoModalOpen(true)}
+                  title="Open Tempo Map & Markers"
+                  className="text-[7px] tracking-widest text-[#7D7D7D] hover:text-[#29B6F6]"
+                >
+                  TEMPO{tempoEvents.length > 0 ? ` (${tempoEvents.length})` : ''}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSetBaseBpm(params.bpm + 1)}
+                title="Increase BPM by 1"
+                aria-label="Increase BPM"
+                className="w-4 h-5 inline-flex items-center justify-center rounded-[2px] text-[#7D7D7D] hover:text-white hover:bg-[#222222]"
+              >
+                <Plus className="w-2.5 h-2.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleTapTempo}
+                title="Tap Tempo"
+                className="h-5 px-1.5 ml-0.5 bg-[#1E1E1E] hover:bg-[#1D72A8] border border-[#3C3C3C] hover:border-[#4AB3F4] rounded-[2px] text-[8px] font-mono font-semibold text-[#D4D4D4] hover:text-white transition-colors"
+              >
+                TAP
+              </button>
             </div>
-            <div className="flex flex-col items-center leading-tight border-l border-[#2E2E2E] pl-3">
-              <span className="font-mono text-xs text-[#29B6F6]">4/4</span>
+            <button
+              type="button"
+              onClick={() => setTempoModalOpen(true)}
+              title="Click to edit Time Signature & Tempo Map"
+              className="flex flex-col items-center leading-tight border-l border-[#2E2E2E] pl-2.5 hover:opacity-90"
+            >
+              <span className="font-mono text-xs text-[#29B6F6]">{timeSigLabel}</span>
               <span className="text-[7px] tracking-widest text-[#7D7D7D]">SIGNATURE</span>
-            </div>
+            </button>
           </div>
 
           {statusToast && (
@@ -802,6 +993,8 @@ export default function App() {
               activeTrackId={activeTrack.id}
               totalBeats={params.totalBeats}
               bpm={params.bpm}
+              beatsPerBar={beatsPerBar}
+              tempoEvents={tempoEvents}
               playheadBeat={playheadBeat}
               activeNoteId={activeNoteId}
               selectedNoteId={selectedNoteId}
@@ -820,6 +1013,7 @@ export default function App() {
               onToggleSolo={handleToggleSolo}
               onTotalBeatsChange={(beats) => setParams((p) => ({ ...p, totalBeats: beats }))}
               onSeekBeat={(b) => setPlayheadBeat(b)}
+              onOpenTempoModal={() => setTempoModalOpen(true)}
             />
           )}
 
@@ -944,6 +1138,39 @@ export default function App() {
               </select>
             </div>
 
+            <div className="flex flex-col gap-0.5 min-w-[115px] shrink-0">
+              <div className="v-bracket-label">SCALE</div>
+              <select
+                aria-label="Quick Scale Lock"
+                value={scale}
+                onChange={(e) => setScale(e.target.value as ScaleId)}
+                className="h-6 bg-[#171717] border border-[#3E3E3E] rounded-[2px] px-1.5 text-[10px] text-[#29B6F6] focus:border-[#2395D8] focus:outline-none"
+              >
+                {(Object.keys(SCALE_LABELS) as ScaleId[]).map((s) => (
+                  <option key={s} value={s}>
+                    {SCALE_LABELS[s]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-col gap-0.5 shrink-0">
+              <div className="v-bracket-label">TRANSPOSE</div>
+              <div className="v-group-frame flex items-center gap-0.5">
+                {[-12, -1, 1, 12].map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => handleTranspose(st)}
+                    title={`Transpose active track ${st > 0 ? `+${st}` : st} semitones`}
+                    className="h-6 px-1.5 bg-[#1F1F1F] hover:bg-[#1D72A8] border border-[#404040] hover:border-[#4AB3F4] rounded-[2px] text-[9px] font-mono text-[#D4D4D4] hover:text-white transition-colors"
+                  >
+                    {st > 0 ? `+${st}` : st}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="flex flex-col gap-0.5 min-w-[130px] flex-1 max-w-[200px]">
               <div className="v-bracket-label">PART NAME</div>
               <input
@@ -975,11 +1202,15 @@ export default function App() {
               selectedNoteId={selectedNoteId}
               onSelectNote={setSelectedNoteId}
               onCreateNote={(pitch, start, duration) => {
+                pushHistory(tracks);
                 const n: SvsNote = { id: nextNoteId('n'), pitch, start, duration, lyric: 'la' };
                 updateActiveTrack({ notes: resolveNoteOverlaps([...activeTrack.notes, n], n.id) });
                 setSelectedNoteId(n.id);
               }}
               onUpdateNote={(id, patch) => {
+                if (patch.pitch !== undefined || patch.start !== undefined || patch.duration !== undefined) {
+                  pushHistory(tracks);
+                }
                 const mapped = activeTrack.notes.map((n) => (n.id === id ? { ...n, ...patch } : n));
                 const shouldResolve = patch.start !== undefined || patch.duration !== undefined;
                 updateActiveTrack({
@@ -987,6 +1218,7 @@ export default function App() {
                 });
               }}
               onDeleteNote={(id) => {
+                pushHistory(tracks);
                 updateActiveTrack({ notes: activeTrack.notes.filter((n) => n.id !== id) });
                 if (selectedNoteId === id) setSelectedNoteId(null);
               }}
@@ -1196,6 +1428,22 @@ export default function App() {
           />
         </>
       )}
+      <TempoModal
+        open={tempoModalOpen}
+        bpm={params.bpm}
+        beatsPerBar={beatsPerBar}
+        timeSigLabel={timeSigLabel}
+        totalBeats={params.totalBeats}
+        playheadBeat={playheadBeat}
+        tempoEvents={tempoEvents}
+        onClose={() => setTempoModalOpen(false)}
+        onBaseBpmChange={handleSetBaseBpm}
+        onTimeSigChange={(label, bpb) => {
+          setTimeSigLabel(label);
+          setBeatsPerBar(bpb);
+        }}
+        onTempoEventsChange={setTempoEvents}
+      />
     </div>
   );
 }
